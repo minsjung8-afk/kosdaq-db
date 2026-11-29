@@ -169,10 +169,11 @@ def main():
                   {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_outstanding")}
             done = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_checked WHERE report_nm LIKE ?", (f"%#v{mezz.PARSER_VER}",))}
             rated = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM rating_summary")}
+            listed = {r[0] for r in con.execute("SELECT corp_code FROM company WHERE COALESCE(market,'') IN ('KOSDAQ','KOSPI','KONEX')")}
             cand = [r[0] for r in con.execute("SELECT corp_code FROM company ORDER BY corp_name")]
             cand = [c for c in cand if c not in has and c not in done]
-            cand.sort(key=lambda c: (0 if c in rated else 1))
-            print(f"[mezz] 전수점검 대상 {len(cand)}사(등급 보유 {sum(1 for c in cand if c in rated)}사 우선)", flush=True)
+            cand.sort(key=lambda c: (0 if c in rated else 1, 0 if c in listed else 1))   # 등급 보유 → 상장사 → 비상장(정기보고서 없는 회사가 많아 뒤로; 1차 600사 중 546사가 보고서 없음 2026-11-29)
+            print(f"[mezz] 전수점검 대상 {len(cand)}사(등급 보유 {sum(1 for c in cand if c in rated)}사 · 상장 {sum(1 for c in cand if c in listed)}사 우선)", flush=True)
             if a.limit:
                 cand = cand[:a.limit]
             mezz.run(set(cand), new_only=True, issues=False)
