@@ -97,6 +97,7 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="audit_fs: 적재 없이 파싱 결과(표별 행수·앞 4행)만 출력")
     ap.add_argument("--years-back", type=int, default=None, help="audit_fs: 감사보고서를 몇 개 연도 거슬러 받을지(보고서 1개 = 당기+전기 2개년, 기본 2 → 3개년 / 4 → 5개년)")
     ap.add_argument("--web", action="store_true", help="audit_fs: OpenDART 대신 dart.fss.or.kr 웹에서 바로 수집(API 장애 시)")
+    ap.add_argument("--reset-none", action="store_true", help="mezz 전수점검: '정기보고서 없음' 기록을 모두 지우고 다시 점검(DART list API 장애로 잘못 기록된 경우)")
     ap.add_argument("--new-only", action="store_true", help="init: 기존 종목 생략 / fin·biz·rating·news: 해당 데이터가 없는 회사만")
     a = ap.parse_args()
 
@@ -167,7 +168,10 @@ def main():
         elif a.type == "전수점검":          # 2026-11-29 사용자 "전환사채 잔액 없는 것도 봐야 된다": 발행결정(3년)도 잔액 행도 없는 회사 전부를 v6 파서(주석 액면 근거 포함)로 훑기 — 등급 보유사 우선, 회사당 DART 2회
             has = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_issue WHERE kind IN ('CB','BW','EB')")} | \
                   {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_outstanding")}
-            done = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_checked WHERE report_nm LIKE ?", (f"%#v{mezz.PARSER_VER}",))}
+            if a.reset_none:                  # 2026-11-29: DART list API 장애 시간대에 '정기보고서 없음'으로 잘못 기록된 회사(GS칼텍스·KB손해보험·DB캐피탈 등) 전부 되돌려 재점검
+                n = con.execute("DELETE FROM mezz_checked WHERE report_nm LIKE '정기보고서 없음%'").rowcount; con.commit()
+                print(f"[mezz] --reset-none: '정기보고서 없음' 기록 {n}건 삭제 → 재점검", flush=True)
+            done = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_checked WHERE report_nm LIKE ? AND NOT (report_nm LIKE '정기보고서 없음%' AND at < datetime('now','-30 days'))", (f"%#v{mezz.PARSER_VER}",))}   # '없음' 기록은 30일 지나면 다시 본다(신규 제출사 반영)
             rated = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM rating_summary")}
             listed = {r[0] for r in con.execute("SELECT corp_code FROM company WHERE COALESCE(market,'') IN ('KOSDAQ','KOSPI','KONEX')")}
             cand = [r[0] for r in con.execute("SELECT corp_code FROM company ORDER BY corp_name")]
