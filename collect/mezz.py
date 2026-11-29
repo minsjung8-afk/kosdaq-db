@@ -200,6 +200,9 @@ def _field(col):
 
 def _num(c):
     c = (c or "").replace(",", "").replace(" ", "")
+    m = re.fullmatch(r"\((-?[\d.]+)\)", c)                 # 회계식 음수 (1,234) → -1234
+    if m:
+        c = "-" + m.group(1)
     return to_num(c) if NUM_RE.match(c) else None
 
 
@@ -469,9 +472,17 @@ def _row_val(hdr, cells, cur_idx):
     return _num(pick)
 
 
+_ADJ_RE = re.compile(r"(전환|교환|신주인수)권\s*조정|사채\s*할인\s*발행\s*차금|할인발행차금")
+_PREM_RE = re.compile(r"상환\s*할증금")
+_TOTAL_RE = re.compile(r"^\s*(합\s*계|소\s*계|차감\s*잔액|장부\s*금액|장부\s*가액|순\s*액|계)\s*$|(전환사채|교환사채|신주인수권부사채)\s*(의)?\s*(차감\s*잔액|장부\s*금액|장부\s*가액|순액)")
+
+
 def notes_mezz_rows(xml_text):
-    """주석 표에서 메자닌 행의 당기말(기말) 금액 → [{tm(회차 또는 None), kind, val(원), face_col, unit}]
-    face_col: 열 머리글이 액면·권면·미전환/미교환이라 액면 잔액으로 볼 수 있는지(아니면 장부가일 수 있음 → 호출 측에서 권면총액과 대조).
+    """주석 표에서 메자닌 행의 당기말(기말) 금액 → [{tm(회차 또는 None), kind, val(원), face_col, unit, roll, ident, derived}]
+    face_col: 열 머리글이 액면·권면·미전환/미교환이라 액면 잔액으로 볼 수 있는지.
+    roll: 기초→기말 증감표(전기 표가 같은 모양으로 뒤따르므로 종류별 첫 표만 당기로 취급).
+    ident: 같은 표에 '권조정/할인차금' 행과 '합계/장부금액' 행이 있고 base == 합계 + |조정| 이면 base가 액면이라는 회계 항등식 근거.
+    derived: 표에 액면 행은 없고 '장부금액(차감잔액)'과 '권조정' 행만 있어 액면 = 장부금액 + |조정| 으로 복원한 값(테크윙).
     회차 없는 '전환사채/교환사채' 행(증감표·단일 발행사)은 tm=None으로 돌려주고, 호출 측이 발행 회차가 하나뿐이거나 기말 0일 때만 쓴다."""
     seg = notes_segment(xml_text)
     if not seg:
@@ -490,17 +501,38 @@ def notes_mezz_rows(xml_text):
         hdr = rows[0]
         hdr_n = [h.replace(" ", "") for h in hdr]
         cur_idx = next((i for i, h in enumerate(hdr_n) if _CUR_COL_RE.search(h)), None)
+        roll = any(re.search(r"기초", h) for h in hdr_n)
+        if cur_idx is None and len(hdr) == 2 and re.search(r"공시금액|금액|당\S*기", hdr_n[1] or ""):
+            cur_idx = 1                                      # 2열 표('구분','공시금액')
         face_col = bool(cur_idx is not None and re.search(r"액면|권면|발행금액|발행가액|미전환|미교환|미행사", hdr_n[cur_idx])) or \
                    any(re.search(r"액면|권면", h) for h in hdr_n)
+        base_rows, adj, prem, total, total_kind = [], 0.0, 0.0, None, None
         for cells in rows[1:]:
             if not cells:
                 continue
+            lab = cells[0]
             m = next((_NOTE_ROW_RE.search(c) for c in cells[:2] if _NOTE_ROW_RE.search(c)), None)
             tm_ = None
             if m:
                 kind, tm_ = _classify(m.group(2)), m.group(1)
             else:
-                mk = _NOTE_KIND_RE.match(cells[0])
+                mk = _NOTE_KIND_RE.match(lab)
+                mt = _TOTAL_RE.search(lab)
+                if _ADJ_RE.search(lab):
+                    v = _row_val(hdr, cells, cur_idx)
+                    adj += abs(v) if v else 0
+                    continue
+                if _PREM_RE.search(lab):
+                    v = _row_val(hdr, cells, cur_idx)
+                    prem += abs(v) if v else 0
+                    continue
+                if mt and not mk:
+                    v = _row_val(hdr, cells, cur_idx)
+                    if v is not None:
+                        total = v
+                        if mt.group(2):
+                            total_kind = _classify(mt.group(2))
+                    continue
                 if not mk:
                     continue
                 kind = _classify(mk.group(1))
@@ -511,17 +543,30 @@ def notes_mezz_rows(xml_text):
                 val = nums[0] if nums else None
             if val is None or val < 0 or (val == 0 and tm_):
                 continue
-            out.append({"tm": tm_, "kind": kind, "val": val * unit, "face_col": face_col, "unit": unit, "cur": cur_idx is not None})
+            base_rows.append({"tm": tm_, "kind": kind, "val": val * unit, "face_col": face_col, "unit": unit, "cur": cur_idx is not None, "roll": roll, "ident": False, "derived": False})
+        tol = unit
+        for r in base_rows:
+            if total is not None and adj and abs(r["val"] - (total + adj - prem) * unit) <= tol:
+                r["ident"] = True                            # base = 장부금액 + 조정 → base는 액면
+        out.extend(base_rows)
+        if not base_rows and total and adj and total_kind:  # 장부금액·조정만 있는 표 → 액면 = 장부금액 + |조정|
+            out.append({"tm": None, "kind": total_kind, "val": (total + adj - prem) * unit, "face_col": False, "unit": unit, "cur": True, "roll": roll, "ident": False, "derived": True})
     return out
 
 
 def _grade(n, face, paid):
-    """주석 행이 액면 잔액이라는 근거 등급: 3 권면총액 일치, 2 액면 열, 1 수시공시 차감 일치, 0 불명"""
+    """주석 행이 액면 잔액이라는 근거 등급: 3 권면총액 일치(증감표 제외), 2 액면 열/항등식/장부가+조정, 1 수시공시 차감 일치, 0 불명"""
     tol = max(n["unit"], face * 0.001)
-    if face and abs(n["val"] - face) <= tol:
+    if face and not n.get("roll") and not n.get("derived") and abs(n["val"] - face) <= tol:
         return 3, face, "주석 기준"
     if n["face_col"]:
         return 2, n["val"], "주석 액면 기준"
+    if n.get("ident"):
+        return 2, n["val"], "주석 액면 기준(장부가+조정 일치)"
+    if n.get("derived"):
+        return 2, n["val"], "주석 장부가+조정 합산"
+    if face and n.get("roll") and abs(n["val"] - face) <= tol:
+        return 2, face, "주석 증감표 기말 = 권면"
     if face and paid and abs(n["val"] - (face - paid)) <= tol:
         return 1, face - paid, "주석·수시공시 기준"
     return 0, None, f"주석 금액 {n['val']/1e8:,.1f}억(액면·장부가 불명)"
@@ -544,9 +589,11 @@ def outstanding_from_notes(xml_text, issues, events=None, rcept_dt=None, notes=N
         tm_ = str(iss.get("tm") or "")
         paid = sum(e["amount"] for e in (events or []) if str(e.get("round") or "") == tm_ and e.get("kind") in ("전환", "행사", "교환", "상환") and e.get("amount")
                    and (not rcept_dt or (e.get("rcept_dt") or "") <= rcept_dt))
-        cands = [n for n in notes if n["tm"] and n["tm"] == tm_ and n["kind"] == iss["kind"] and (not face or n["val"] <= face * 1.001)]
+        first_roll = next((id(n) for n in notes if n.get("roll") and n["kind"] == iss["kind"]), None)
+        notes_k = [n for n in notes if not n.get("roll") or id(n) == first_roll or n["tm"]]      # 증감표는 종류별 첫 표(당기)만
+        cands = [n for n in notes_k if n["tm"] and n["tm"] == tm_ and n["kind"] == iss["kind"] and (not face or n["val"] <= face * 1.001)]
         single = len(by_kind[iss["kind"]]) == 1
-        kind_rows = [n for n in notes if n["tm"] is None and n["kind"] == iss["kind"] and n["cur"]]
+        kind_rows = [n for n in notes_k if n["tm"] is None and n["kind"] == iss["kind"] and n["cur"]]
         if not cands and single:
             cands = [n for n in kind_rows if n["val"] > 0 and (not face or n["val"] <= face * 1.001)]
         if not cands:
@@ -675,6 +722,9 @@ def debug(con, stock_codes):
         print(f"[mezz-debug]   발행실적표(BSS_PIS) {len(tab)}행(미상환·메자닌 {len(tsel)}): " + " | ".join(f"{t['cmpy']}/{t['knd']}/{t['isu']}/{t['amt']/1e8:,.1f}억/{t['rate'][:12]}/{t['rec']}" for t in tsel[:20]), flush=True)
         issues, events = _issues_events(con, cc)
         print(f"[mezz-debug]   발행결정 {len(issues)}건: " + " | ".join(f"{i['kind']}{i.get('tm')}회 {i.get('pymd')} {(i.get('face_amt') or 0)/1e8:,.1f}억" for i in issues[:8]), flush=True)
+        for i in issues[:8]:
+            near = [t for t in tab if t["isu"] and i.get("pymd") and _dd(i["pymd"], t["isu"]) <= 15]
+            print(f"[mezz-debug]     {i['kind']}{i.get('tm')}회 납입일 ±15일 표 행 {len(near)}: " + " | ".join(f"{t['cmpy'][:14]}/{t['knd'][:10]}/{t['isu']}/{t['amt']/1e8:,.1f}억/{t['rate'][:10]}/{t['rec']}" for t in near[:6]), flush=True)
         fb = outstanding_from_issue_table(xml, issues, own={"names": [_norm_co(nm)], "first": None}, events=events, rcept_dt=f"{rcept[:4]}-{rcept[4:6]}-{rcept[6:8]}")
         print(f"[mezz-debug]   v6 폴백 행 {len(fb)}: {[(r['kind'], r['name'], r['remndr_amt'], r['cv_prc']) for r in fb]}", flush=True)
         nseg = notes_segment(xml)
