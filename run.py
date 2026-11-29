@@ -165,7 +165,7 @@ def main():
         if a.debug:
             mezz.debug(con, a.debug)
         elif a.type == "미확인재파싱":       # 2026-11-27 v6: CB·BW·EB 발행결정은 있는데 미상환 행이 없는 회사만 최신 정기보고서를 다시 읽기(발행결정 API 생략, 회사당 2회)
-            held = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_outstanding")}
+            held = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_outstanding WHERE report_nm NOT LIKE '%※%'")}   # 폴백(※)으로 만든 행은 규칙이 바뀔 수 있으니 다시 평가
             cand = [r[0] for r in con.execute("""SELECT DISTINCT i.corp_code FROM mezz_issue i JOIN company c ON c.corp_code=i.corp_code
                                                  WHERE i.kind IN ('CB','BW','EB') AND COALESCE(i.pymd, i.bddd, '') >= date('now','-4 years')""")]
             cand = [c for c in cand if c not in held]
