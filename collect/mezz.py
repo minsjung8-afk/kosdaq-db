@@ -377,29 +377,33 @@ def _dd(a, b):
 
 def outstanding_from_issue_table(xml_text, issues, own=None, events=None, rcept_dt=None):
     """발행실적 표의 '미상환' 행을 발행결정 공시(mezz_issue: 납입일·권면총액 일치)와 짝지어 미상환 행 생성.
-    잔액: 상환여부 '미상환' → 권면총액, '미상환(일부상환)' → 권면총액 − 보고서 접수일까지의 전환·행사·교환·조기상환 수시공시 합(없으면 NULL = 미확인).
-    전환가·청구기간은 발행결정 공시 값(리픽싱은 사이트에서 수시공시로 보정)."""
+    잔액: 상환여부 '미상환' → 권면총액, '미상환(일부상환)' → 권면총액 − 보고서 접수일까지의 전환·행사·교환·조기상환 수시공시 합(없으면 주석, 그래도 없으면 NULL = 미확인).
+    전환가·청구기간은 발행결정 공시 값(리픽싱은 사이트에서 수시공시로 보정).
+    v6-4: 회사명 '당사/-/빈칸'은 자기 발행분으로 간주(펩트론), 같은 날짜 행이 하나뿐이면 금액이 달라도(외화 EB 등) 짝짓되 회차명에 표기(LG화학)."""
     out = []
     used = set()
-    for it in issue_table_rows(xml_text):
+    tab = issue_table_rows(xml_text)
+    own_rows = [it for it in tab if it["isu"] and not (it["cmpy"] and own and not re.fullmatch(r"\s*(당사|본사|회사|당\s*회사|-|㈜|\(주\))?\s*", it["cmpy"]) and not _is_own(it["cmpy"], own))]
+    for it in own_rows:
         rec = it["rec"].replace(" ", "")
         settled = ("미상환" not in rec) and bool(re.search(r"상환|전환|행사|교환|소각", rec))   # 상환·전환 완료 행도 짝지어 잔액 0으로 기록(미확인과 구분)
-        if (not settled and "미상환" not in rec) or not it["isu"]:
+        if not settled and "미상환" not in rec:
             continue
-        if it["cmpy"] and own and not _is_own(it["cmpy"], own):
-            continue                                       # 종속회사 발행분 제외(별도 기준)
+        same_day = sum(1 for x in own_rows if x["isu"] == it["isu"])
         for iss in issues:
             if iss["rcept_no"] in used or iss["kind"] not in ("CB", "BW", "EB") or not iss.get("pymd"):
                 continue
             if _dd(iss["pymd"], it["isu"]) > 3:
                 continue
             face = iss.get("face_amt") or 0
-            if face and it["amt"] and abs(face - it["amt"]) > max(it["unit"], face * 0.01):
-                continue
+            amt_ok = not (face and it["amt"] and abs(face - it["amt"]) > max(it["unit"], face * 0.01))
+            if not amt_ok and not (same_day == 1 and (not it["amt"] or re.search(r"전환|교환|신주|외화|USD|\$", it["knd"] + it["rate"]) or it["amt"] < face * 0.5)):
+                continue                                   # 금액 불일치: 그날 발행 행이 하나뿐이고 외화·메자닌 표시가 있을 때만 허용
             used.add(iss["rcept_no"])
+            tag = "" if amt_ok else f" (발행실적표 금액 {it['amt']/1e8:,.1f}억≠권면 — 외화 등, 권면총액 기준)"
+            base = f"제{iss.get('tm')}회 {iss.get('bd_knd') or iss['kind']}" if iss.get("tm") else (iss.get("bd_knd") or iss["kind"])
             if settled:
-                nm = (f"제{iss.get('tm')}회 {iss.get('bd_knd') or iss['kind']}" if iss.get("tm") else (iss.get("bd_knd") or iss["kind"])) + f" (발행실적표 '{it['rec']}')"
-                out.append({"kind": iss["kind"], "name": nm[:80], "isu_dd": iss["pymd"], "exprd_dd": it["mtd"] or iss.get("mtd"), "face_amt": face or None,
+                out.append({"kind": iss["kind"], "name": (base + f" (발행실적표 '{it['rec']}')")[:80], "isu_dd": iss["pymd"], "exprd_dd": it["mtd"] or iss.get("mtd"), "face_amt": face or None,
                             "cv_rt": iss.get("cv_rt"), "cv_prc": iss.get("cv_prc"), "remndr_amt": 0, "remndr_stock": 0, "period": None})
                 break
             partial = "일부" in it["rec"]
@@ -414,9 +418,7 @@ def outstanding_from_issue_table(xml_text, issues, own=None, events=None, rcept_
                     if nr and nr[0]["remndr_amt"] is not None:
                         rem = nr[0]["remndr_amt"]
             prc = iss.get("cv_prc")
-            nm = f"제{iss.get('tm')}회 {iss.get('bd_knd') or iss['kind']}" if iss.get("tm") else (iss.get("bd_knd") or iss["kind"])
-            if partial:
-                nm += " (일부상환)"
+            nm = base + (" (일부상환)" if partial else "") + tag
             out.append({"kind": iss["kind"], "name": nm[:80], "isu_dd": iss["pymd"], "exprd_dd": it["mtd"] or iss.get("mtd"),
                         "face_amt": face, "cv_rt": iss.get("cv_rt"), "cv_prc": prc,
                         "remndr_amt": rem, "remndr_stock": (round(rem / prc) if rem and prc else None),
@@ -425,9 +427,10 @@ def outstanding_from_issue_table(xml_text, issues, own=None, events=None, rcept_
     return out
 
 
-# ---------- 2-c) 3차 폴백: 재무제표 주석의 '제N회 … 전환사채' 행(발행실적 표를 비워 둔 회사: 3S·올릭스 2026-11-27) ----------
+# ---------- 2-c) 3차 폴백: 재무제표 주석의 '제N회 … 전환사채' 행(발행실적 표를 비워 둔 회사: 3S·올릭스·KH바텍 2026-11-27/29) ----------
 _NOTE_ROW_RE = re.compile(r"제?\s*(\d{1,3})\s*회.*?(전환사채|신주인수권부사채|교환사채)")
-_CUR_COL_RE = re.compile(r"당\S{0,3}기말|당기말|당반기|당분기|보고기간\s*종료일|당기$")
+_NOTE_KIND_RE = re.compile(r"^\s*(?:미\s*(?:전환|교환|행사)\s*|유동성\s*|비유동\s*|장기\s*|단기\s*)?(전환사채|신주인수권부사채|교환사채)\s*(?:\([^)]*\)|\*\d*|주\d*)?\s*$")   # 유동성 대체 행도 잡아 '기말 0' 판정이 새지 않게   # 회차 없는 '교환사채' 행(단일 발행 회사·증감표)
+_CUR_COL_RE = re.compile(r"당\S{0,3}기말|당기말|당반기|당분기|보고기간\s*종료일|당기$|기말잔액|^기말$|미(?:전환|교환|행사)")
 
 
 def notes_segment(xml_text):
@@ -446,9 +449,28 @@ def notes_segment(xml_text):
     return titles[i0][1], end
 
 
+def _row_val(hdr, cells, cur_idx):
+    """당기말/기말 열의 값. 머리글이 여러 줄(colspan)이라 칸 수가 다르면, 그 열이 머리글 마지막이면 행의 마지막 숫자칸을 쓴다. '-'는 0."""
+    if cur_idx is None:
+        return None
+    pick = None
+    if len(cells) == len(hdr) and cur_idx < len(cells):
+        pick = cells[cur_idx]
+    elif cur_idx == len(hdr) - 1 and cells:
+        pick = cells[-1]
+    elif cur_idx < len(cells):
+        pick = cells[cur_idx]
+    if pick is None:
+        return None
+    if re.fullmatch(r"\s*[-–—]?\s*", pick):
+        return 0.0
+    return _num(pick)
+
+
 def notes_mezz_rows(xml_text):
-    """주석 표에서 '제N회 … 전환사채/신주인수권부사채/교환사채' 행의 당기말 금액 → [{tm, kind, val(원), face_col(bool)}]
-    face_col: 그 열 머리글에 액면·권면·발행금액이 있어 액면 잔액으로 볼 수 있는지(없으면 장부가일 수 있음 → 호출 측에서 권면총액과 대조)."""
+    """주석 표에서 메자닌 행의 당기말(기말) 금액 → [{tm(회차 또는 None), kind, val(원), face_col, unit}]
+    face_col: 열 머리글이 액면·권면·미전환/미교환이라 액면 잔액으로 볼 수 있는지(아니면 장부가일 수 있음 → 호출 측에서 권면총액과 대조).
+    회차 없는 '전환사채/교환사채' 행(증감표·단일 발행사)은 tm=None으로 돌려주고, 호출 측이 발행 회차가 하나뿐이거나 기말 0일 때만 쓴다."""
     seg = notes_segment(xml_text)
     if not seg:
         return []
@@ -464,61 +486,80 @@ def notes_mezz_rows(xml_text):
         if len(rows) < 2:
             continue
         hdr = rows[0]
-        cur_idx = next((i for i, h in enumerate(hdr) if _CUR_COL_RE.search(h.replace(" ", ""))), None)
-        face_col = bool(cur_idx is not None and re.search(r"액면|권면|발행금액|발행가액", hdr[cur_idx])) or \
-                   any(re.search(r"액면|권면", h) for h in hdr)
+        hdr_n = [h.replace(" ", "") for h in hdr]
+        cur_idx = next((i for i, h in enumerate(hdr_n) if _CUR_COL_RE.search(h)), None)
+        face_col = bool(cur_idx is not None and re.search(r"액면|권면|발행금액|발행가액|미전환|미교환|미행사", hdr_n[cur_idx])) or \
+                   any(re.search(r"액면|권면", h) for h in hdr_n)
         for cells in rows[1:]:
             if not cells:
                 continue
             m = next((_NOTE_ROW_RE.search(c) for c in cells[:2] if _NOTE_ROW_RE.search(c)), None)
-            if not m:
-                continue
-            kind = _classify(m.group(2))
-            val = None
-            if cur_idx is not None and cur_idx < len(cells):
-                val = _num(cells[cur_idx])
-            if val is None:
+            tm_ = None
+            if m:
+                kind, tm_ = _classify(m.group(2)), m.group(1)
+            else:
+                mk = _NOTE_KIND_RE.match(cells[0])
+                if not mk:
+                    continue
+                kind = _classify(mk.group(1))
+            val = _row_val(hdr, cells, cur_idx)
+            if val is None and tm_:
                 nums = [_num(c) for c in cells[1:] if _num(c) is not None and not DATE_RE.search(c)]
                 nums = [x for x in nums if x >= 1000]
                 val = nums[0] if nums else None
-            if val is None or val <= 0:
+            if val is None or val < 0 or (val == 0 and tm_):
                 continue
-            out.append({"tm": m.group(1), "kind": kind, "val": val * unit, "face_col": face_col, "unit": unit})
+            out.append({"tm": tm_, "kind": kind, "val": val * unit, "face_col": face_col, "unit": unit, "cur": cur_idx is not None})
     return out
+
+
+def _grade(n, face, paid):
+    """주석 행이 액면 잔액이라는 근거 등급: 3 권면총액 일치, 2 액면 열, 1 수시공시 차감 일치, 0 불명"""
+    tol = max(n["unit"], face * 0.001)
+    if face and abs(n["val"] - face) <= tol:
+        return 3, face, "주석 기준"
+    if n["face_col"]:
+        return 2, n["val"], "주석 액면 기준"
+    if face and paid and abs(n["val"] - (face - paid)) <= tol:
+        return 1, face - paid, "주석·수시공시 기준"
+    return 0, None, f"주석 금액 {n['val']/1e8:,.1f}억(액면·장부가 불명)"
 
 
 def outstanding_from_notes(xml_text, issues, events=None, rcept_dt=None, notes=None):
     """주석 행을 발행결정(회차·종류)과 짝지어 미상환 행 생성. 잔액 채택 기준(추정 금지):
-    ① 주석 금액 == 권면총액(미전환) ② 열 머리글이 액면·권면 ③ 권면총액 − 접수일까지의 전환·행사·교환·상환 수시공시 합 == 주석 금액. 그 외(장부가 가능성) → 잔액 NULL + 회차명에 주석 금액 표기."""
+    ① 주석 금액 == 권면총액(미전환) ② 열 머리글이 액면·권면·미전환 ③ 권면총액 − 접수일까지의 수시공시 합 == 주석 금액. 그 외(장부가 가능성) → 잔액 NULL + 회차명에 주석 금액 표기.
+    회차 없는 행: 그 종류의 발행 회차가 하나뿐이면 그 회차로, 기말 0이면 그 종류 전 회차를 잔액 0(상환·전환 완료)으로."""
     out = []
     notes = notes_mezz_rows(xml_text) if notes is None else notes
     if not notes:
         return out
-    for iss in issues:
-        if iss["kind"] not in ("CB", "BW", "EB") or not iss.get("tm"):
-            continue
+    mz = [i for i in issues if i["kind"] in ("CB", "BW", "EB")]
+    by_kind = {}
+    for i in mz:
+        by_kind.setdefault(i["kind"], []).append(i)
+    for iss in mz:
         face = iss.get("face_amt") or 0
-        tm_ = str(iss["tm"])
-        cands = [n for n in notes if n["tm"] == tm_ and n["kind"] == iss["kind"] and (not face or n["val"] <= face * 1.001)]
-        if not cands:
-            continue
-        n = cands[0]
+        tm_ = str(iss.get("tm") or "")
         paid = sum(e["amount"] for e in (events or []) if str(e.get("round") or "") == tm_ and e.get("kind") in ("전환", "행사", "교환", "상환") and e.get("amount")
                    and (not rcept_dt or (e.get("rcept_dt") or "") <= rcept_dt))
-        tol = max(n["unit"], face * 0.001)
-        if face and abs(n["val"] - face) <= tol:
-            rem, how = face, "주석 기준"
-        elif n["face_col"]:
-            rem, how = n["val"], "주석 액면 기준"
-        elif face and paid and abs(n["val"] - (face - paid)) <= tol:
-            rem, how = face - paid, "주석·수시공시 기준"
+        cands = [n for n in notes if n["tm"] and n["tm"] == tm_ and n["kind"] == iss["kind"] and (not face or n["val"] <= face * 1.001)]
+        single = len(by_kind[iss["kind"]]) == 1
+        kind_rows = [n for n in notes if n["tm"] is None and n["kind"] == iss["kind"] and n["cur"]]
+        if not cands and single:
+            cands = [n for n in kind_rows if n["val"] > 0 and (not face or n["val"] <= face * 1.001)]
+        if not cands:
+            if kind_rows and all(n["val"] == 0 for n in kind_rows):        # 증감표 기말 0 → 그 종류 전부 상환·전환 완료
+                rem, how = 0, "주석 기말잔액 0 — 상환·전환 완료"
+            else:
+                continue
         else:
-            rem, how = None, f"주석 금액 {n['val']/1e8:,.1f}억(액면·장부가 불명)"
+            g = max((_grade(n, face, paid) for n in cands), key=lambda x: x[0])
+            rem, how = g[1], g[2]
         prc = iss.get("cv_prc")
-        nm = f"제{tm_}회 {iss.get('bd_knd') or iss['kind']} ({how})"
+        nm = f"제{tm_}회 {iss.get('bd_knd') or iss['kind']} ({how})" if tm_ else f"{iss.get('bd_knd') or iss['kind']} ({how})"
         out.append({"kind": iss["kind"], "name": nm[:80], "isu_dd": iss.get("pymd"), "exprd_dd": iss.get("mtd"),
                     "face_amt": face or None, "cv_rt": iss.get("cv_rt"), "cv_prc": prc,
-                    "remndr_amt": rem, "remndr_stock": (round(rem / prc) if rem and prc else None),
+                    "remndr_amt": rem, "remndr_stock": (round(rem / prc) if rem and prc else (0 if rem == 0 else None)),
                     "period": (f"{iss['cv_bgd']}~{iss.get('cv_edd') or ''}" if iss.get("cv_bgd") else None)})
     return out
 
@@ -628,7 +669,8 @@ def debug(con, stock_codes):
         rows = extract_outstanding(xml)
         print(f"[mezz-debug]   추출 행 {len(rows)}: {[(r['kind'], r['name'], r['remndr_amt']) for r in rows][:6]}")
         tab = issue_table_rows(xml)
-        print(f"[mezz-debug]   발행실적표(BSS_PIS) {len(tab)}행: " + " | ".join(f"{t['cmpy']}/{t['knd']}/{t['isu']}/{t['amt']/1e8:,.1f}억/{t['rec']}" for t in tab[:12]), flush=True)
+        tsel = [t for t in tab if "미상환" in t["rec"] or re.search(r"전환|교환|신주", t["knd"])] or tab
+        print(f"[mezz-debug]   발행실적표(BSS_PIS) {len(tab)}행(미상환·메자닌 {len(tsel)}): " + " | ".join(f"{t['cmpy']}/{t['knd']}/{t['isu']}/{t['amt']/1e8:,.1f}억/{t['rate'][:12]}/{t['rec']}" for t in tsel[:20]), flush=True)
         issues, events = _issues_events(con, cc)
         print(f"[mezz-debug]   발행결정 {len(issues)}건: " + " | ".join(f"{i['kind']}{i.get('tm')}회 {i.get('pymd')} {(i.get('face_amt') or 0)/1e8:,.1f}억" for i in issues[:8]), flush=True)
         fb = outstanding_from_issue_table(xml, issues, own={"names": [_norm_co(nm)], "first": None}, events=events, rcept_dt=f"{rcept[:4]}-{rcept[4:6]}-{rcept[6:8]}")
