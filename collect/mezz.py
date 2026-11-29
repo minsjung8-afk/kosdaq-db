@@ -548,6 +548,9 @@ def fetch_outstanding(con, corp_code):
                 rows = outstanding_from_notes(xml, issues, events, rd)
                 if rows:
                     src = f"{nm} ※재무제표 주석 기준"
+    print(f"[mezz] {names[0] if names else corp_code}({corp_code}) {nm}: {len(rows)}행"
+          + (f" · {src.split('※')[-1]}" if "※" in src else "")
+          + (" · " + "; ".join(f"{r['kind']}{r['name'][:14]} {(r['remndr_amt'] or 0)/1e8:,.1f}억" + ("" if r["remndr_amt"] is not None else "(미기재)") for r in rows[:4]) if rows else ""), flush=True)
     con.execute("DELETE FROM mezz_outstanding WHERE corp_code=?", (corp_code,))
     for r in rows:
         con.execute("""INSERT INTO mezz_outstanding (corp_code, rcept_no, report_nm, kind, name, isu_dd, exprd_dd, face_amt, cv_rt, cv_prc,
