@@ -655,8 +655,8 @@ def fetch_outstanding(con, corp_code):
     names = [x for x in (nmr or []) if x]
     rows = extract_outstanding(xml, names=names)
     src = nm
+    issues, events = _issues_events(con, corp_code)
     if not rows:                                           # v6: 2026 양식(미상환 CB 표 없음) → 발행실적 표 상환여부 + 발행결정 공시로 복원
-        issues, events = _issues_events(con, corp_code)
         if issues:
             rd = f"{rcept[:4]}-{rcept[4:6]}-{rcept[6:8]}"
             rows = outstanding_from_issue_table(xml, issues, own={"names": [_norm_co(n) for n in names], "first": None}, events=events, rcept_dt=rd)
@@ -671,6 +671,17 @@ def fetch_outstanding(con, corp_code):
     _m = re.search(r"\((\d{4})\.(\d{2})\)", nm or "")
     rep_end = f"{_m.group(1)}-{_m.group(2)}-31" if _m else rd0          # 보고서 기준 월말
     got = {(r["kind"], str(_tm_of(r["name"]) or "")) for r in rows}
+    wd = {str(e.get("round") or "") for e in events if e.get("kind") == "철회" and e.get("round")}
+    for iss in issues:                                     # 발행결정 철회 공시(수시공시 스캔)가 있는 회차 → 잔액 0 '발행 철회'
+        key = (iss["kind"], str(iss.get("tm") or ""))
+        if key in got or not iss.get("tm") or str(iss["tm"]) not in wd:
+            continue
+        got.add(key)
+        rows.append({"kind": iss["kind"], "name": (f"제{iss.get('tm')}회 {iss.get('bd_knd') or iss['kind']} (발행 철회 공시)")[:80],
+                     "isu_dd": iss.get("pymd"), "exprd_dd": iss.get("mtd"), "face_amt": iss.get("face_amt") or None, "cv_rt": iss.get("cv_rt"), "cv_prc": iss.get("cv_prc"),
+                     "remndr_amt": 0, "remndr_stock": 0, "period": None})
+        if "※" not in src:
+            src = f"{nm} ※발행결정 공시 기준"
     for iss in [dict(r) for r in con.execute("SELECT * FROM mezz_issue WHERE corp_code=? AND kind IN ('CB','BW','EB') AND pymd > ?", (corp_code, rep_end))]:
         key = (iss["kind"], str(iss.get("tm") or ""))
         if key in got:

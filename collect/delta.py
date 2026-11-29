@@ -17,6 +17,24 @@ from business import EVENT_FLAGS, _strip, fetch_document_xml, fetch_major_report
 MEZZ_KW = {"전환청구권행사": "전환", "신주인수권행사": "행사", "교환청구권행사": "교환", "조기상환청구권행사": "상환",
            "사채조기상환": "상환", "전환가액의조정": "리픽싱", "행사가액의조정": "리픽싱", "교환가액의조정": "리픽싱"}
 NUM = r"([0-9][0-9,]*)"
+_MZ_DEC_RE = re.compile(r"(전환사채|신주인수권부사채|교환사채)권?발행결정")
+
+
+def _withdrawal_kind(nm, rcept_no):
+    """발행결정 철회 판정(2026-11-29 드래곤플라이 19회차): 제목에 '철회'가 있거나, [기재정정] 발행결정 본문의 정정사유에 '철회'가 있으면 '철회'. 아니면 None. 본문은 기재정정일 때만 1회 읽음."""
+    if not _MZ_DEC_RE.search(nm):
+        return None
+    if "철회" in nm:
+        return "철회"
+    if "기재정정" in nm or "정정" in nm:
+        try:
+            t = re.sub(r"\s+", " ", _strip(fetch_document_xml(rcept_no)))
+        except Exception:  # noqa
+            return None
+        head = t[:6000]
+        if re.search(r"정정\s*사유[^가-힣]{0,20}[^.]{0,120}철회", head) or re.search(r"발행\s*(결정)?\s*(을|의)?\s*철회", head):
+            return "철회"
+    return None
 
 
 def _amt(text, *labels):
@@ -76,7 +94,7 @@ def run(days=None, bgn=None, end=None):
                 continue
             nm = (r.get("report_nm") or "").replace(" ", "")
             n_list += 1
-            kind = next((v for k, v in MEZZ_KW.items() if k in nm), None)
+            kind = next((v for k, v in MEZZ_KW.items() if k in nm), None) or _withdrawal_kind(nm, r["rcept_no"])
             if kind:
                 if con.execute("SELECT 1 FROM mezz_event WHERE rcept_no=?", (r["rcept_no"],)).fetchone():
                     continue
@@ -108,6 +126,41 @@ def run(days=None, bgn=None, end=None):
         page += 1
     log(con, "-", "delta", "ok", date.today().isoformat())
     print(f"[delta] {bgn}~{end}: 목록 {page}p, 대상회사 공시 {n_list}건 · 메자닌 이벤트 {n_mezz} · 5%보고 {n_major} · 이벤트 {n_evt}", flush=True)
+
+
+def scan_withdrawals(con, corp_codes, days=1500):
+    """2026-11-29: 발행결정은 있으나 잔액 근거가 없는 회사의 주요사항보고서 목록(회사별 1콜)을 훑어 발행결정 철회를 mezz_event(kind=철회)로 기록.
+    기재정정 발행결정은 본문을 읽어 정정사유의 '철회'를 확인(회사당 0~3콜)."""
+    con.execute("""CREATE TABLE IF NOT EXISTS mezz_event (corp_code TEXT, rcept_no TEXT PRIMARY KEY, rcept_dt TEXT, kind TEXT,
+                   round INTEGER, amount REAL, shares REAL, price REAL, report_nm TEXT, fetched_at TEXT)""")
+    bgn = (date.today() - timedelta(days=days)).strftime("%Y%m%d"); end = date.today().strftime("%Y%m%d")
+    n = 0
+    for cc in corp_codes:
+        try:
+            js = dart_get("list", corp_code=cc, bgn_de=bgn, end_de=end, pblntf_ty="B", page_count=100)
+        except Exception as e:  # noqa
+            log(con, cc, "delta_withdraw", "fail", e)
+            if "한도" in str(e):
+                break
+            continue
+        for r in js.get("list", []):
+            nm = (r.get("report_nm") or "").replace(" ", "")
+            if con.execute("SELECT 1 FROM mezz_event WHERE rcept_no=?", (r["rcept_no"],)).fetchone():
+                continue
+            kind = _withdrawal_kind(nm, r["rcept_no"])
+            if not kind:
+                continue
+            try:
+                ev = parse_mezz_event(fetch_document_xml(r["rcept_no"]), kind)
+            except Exception:  # noqa
+                ev = {"round": None, "amount": None, "price": None, "shares": None, "dt": None}
+            con.execute("INSERT OR REPLACE INTO mezz_event VALUES (?,?,?,?,?,?,?,?,?,?)",
+                        (cc, r["rcept_no"], r["rcept_dt"], kind, ev["round"], ev["amount"], ev["shares"], ev["price"], r["report_nm"], now()))
+            n += 1
+            print(f"[delta] 철회 {cc} {r['rcept_dt']} {r['report_nm'][:40]} 회차 {ev['round']}", flush=True)
+        con.commit()
+    print(f"[delta] 발행결정 철회 스캔 {len(corp_codes)}사 → {n}건", flush=True)
+    return n
 
 
 def rescan_krx(days=365):
