@@ -637,7 +637,11 @@ def outstanding_from_notes(xml_text, issues, events=None, rcept_dt=None, notes=N
 def _issues_events(con, corp_code):
     issues = [dict(r) for r in con.execute("SELECT * FROM mezz_issue WHERE corp_code=? AND kind IN ('CB','BW','EB')", (corp_code,))]
     try:
-        events = [dict(r) for r in con.execute("SELECT rcept_dt, kind, round, amount FROM mezz_event WHERE corp_code=?", (corp_code,))]
+        events = [dict(r) for r in con.execute("SELECT rcept_dt, kind, round, amount, report_nm FROM mezz_event WHERE corp_code=?", (corp_code,))]
+        for e in events:                                   # DART 목록의 접수일은 'YYYYMMDD' → 보고서 날짜(YYYY-MM-DD)와 비교하려면 통일(2026-11-29 버그: 문자열 비교가 항상 어긋났음)
+            d = (e.get("rcept_dt") or "").replace("-", "")
+            if len(d) == 8:
+                e["rcept_dt"] = f"{d[:4]}-{d[4:6]}-{d[6:]}"
     except Exception:  # noqa
         events = []
     return issues, events
@@ -672,9 +676,19 @@ def fetch_outstanding(con, corp_code):
     rep_end = f"{_m.group(1)}-{_m.group(2)}-31" if _m else rd0          # 보고서 기준 월말
     got = {(r["kind"], str(_tm_of(r["name"]) or "")) for r in rows}
     wd = {str(e.get("round") or "") for e in events if e.get("kind") == "철회" and e.get("round")}
+    wd_keys = set()
+    for e in events:                                       # 회차를 못 읽은 철회 공시: 제목의 종류(전환→CB·신주인수권→BW·교환→EB)로, 철회일 이전 가장 최근 발행결정에 귀속(태광산업·형지I&C 2026-11-29)
+        if e.get("kind") != "철회" or e.get("round"):
+            continue
+        k = _classify(e.get("report_nm") or "")
+        prior = [i for i in issues if i["kind"] == k and (i.get("bddd") or i.get("pymd") or "") <= (e.get("rcept_dt") or "")]
+        if prior:
+            latest = max(prior, key=lambda i: i.get("bddd") or i.get("pymd") or "")
+            wd_keys.add((latest["kind"], str(latest.get("tm") or ""), latest["rcept_no"]))
     for iss in issues:                                     # 발행결정 철회 공시(수시공시 스캔)가 있는 회차 → 잔액 0 '발행 철회'
         key = (iss["kind"], str(iss.get("tm") or ""))
-        if key in got or not iss.get("tm") or str(iss["tm"]) not in wd:
+        hit = (iss.get("tm") and str(iss["tm"]) in wd) or (key[0], key[1], iss["rcept_no"]) in wd_keys
+        if key in got or not hit:
             continue
         got.add(key)
         rows.append({"kind": iss["kind"], "name": (f"제{iss.get('tm')}회 {iss.get('bd_knd') or iss['kind']} (발행 철회 공시)")[:80],
