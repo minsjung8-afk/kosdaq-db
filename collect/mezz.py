@@ -653,6 +653,9 @@ def _issues_events(con, corp_code):
 def fetch_outstanding(con, corp_code):
     rcept, nm = latest_periodic_report(corp_code)
     if not rcept:
+        # 2026-11-29 전수점검 3차: 400사 중 136사가 정기보고서 없음(비상장)인데 기록이 없어 매 청크마다 다시 후보에 들어가 DART 1회씩 낭비 → '없음'도 점검 결과로 남김(rcept_no '' · 사이트는 '정기보고서 없음'으로 표시)
+        con.execute("INSERT OR REPLACE INTO mezz_checked VALUES (?,?,?,?)", (corp_code, "", f"정기보고서 없음#v{PARSER_VER}", now()))
+        con.commit()
         return 0
     checked = con.execute("SELECT report_nm FROM mezz_checked WHERE corp_code=? AND rcept_no=?", (corp_code, rcept)).fetchone()
     if checked and (checked[0] or "").endswith(f"#v{PARSER_VER}"):
