@@ -164,6 +164,18 @@ def main():
         import mezz
         if a.debug:
             mezz.debug(con, a.debug)
+        elif a.type == "전수점검":          # 2026-11-29 사용자 "전환사채 잔액 없는 것도 봐야 된다": 발행결정(3년)도 잔액 행도 없는 회사 전부를 v6 파서(주석 액면 근거 포함)로 훑기 — 등급 보유사 우선, 회사당 DART 2회
+            has = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_issue WHERE kind IN ('CB','BW','EB')")} | \
+                  {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_outstanding")}
+            done = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_checked WHERE report_nm LIKE ?", (f"%#v{mezz.PARSER_VER}",))}
+            rated = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM rating_summary")}
+            cand = [r[0] for r in con.execute("SELECT corp_code FROM company ORDER BY corp_name")]
+            cand = [c for c in cand if c not in has and c not in done]
+            cand.sort(key=lambda c: (0 if c in rated else 1))
+            print(f"[mezz] 전수점검 대상 {len(cand)}사(등급 보유 {sum(1 for c in cand if c in rated)}사 우선)", flush=True)
+            if a.limit:
+                cand = cand[:a.limit]
+            mezz.run(set(cand), new_only=True, issues=False)
         elif a.type == "철회스캔":          # 2026-11-29: 잔액 근거 없는 회사의 주요사항보고서 목록에서 발행결정 철회를 찾아 mezz_event(철회) 기록 후 그 회사들 재파싱
             held = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_outstanding WHERE remndr_amt IS NOT NULL")}
             cand = [r[0] for r in con.execute("""SELECT DISTINCT i.corp_code FROM mezz_issue i WHERE i.kind IN ('CB','BW','EB') AND COALESCE(i.pymd, i.bddd, '') >= date('now','-4 years')""")]
