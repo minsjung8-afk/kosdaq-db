@@ -736,10 +736,11 @@ def debug(con, stock_codes):
                 if not re.search(r"전환사채|신주인수권부사채|교환사채", tm.group(1)):
                     continue
                 trs = re.findall(r"<TR[^>]*>(.*?)</TR>", tm.group(1), flags=re.S | re.I)
-                rws = [[_strip(c[2]).replace("\n", " ").strip()[:30] for c in CELL_RE.findall(tr)] for tr in trs[:4]]
-                print(f"[mezz-debug]   주석표@{tm.start()} 단위 {_unit(_strip(body[max(0, tm.start()-1500):tm.start()]))}: {rws}", flush=True)
+                deep = bool(re.search(r"내역|상세|발행조건|발행사항|교환사채의|전환사채의|신주인수권부사채의", _strip(tm.group(1))[:400]))   # 내역 표는 깊게(12행·40자) 덤프
+                rws = [[_strip(c[2]).replace("\n", " ").strip()[:40 if deep else 30] for c in CELL_RE.findall(tr)] for tr in trs[:12 if deep else 4]]
+                print(f"[mezz-debug]   주석표@{tm.start()} 단위 {_unit(_strip(body[max(0, tm.start()-1500):tm.start()]))}{' [내역]' if deep else ''}: {rws}", flush=True)
                 k += 1
-                if k >= 8:
+                if k >= 12:
                     break
         fb3 = outstanding_from_notes(xml, issues, events, f"{rcept[:4]}-{rcept[4:6]}-{rcept[6:8]}", notes=nrows)
         print(f"[mezz-debug]   주석 폴백 행 {len(fb3)}: {[(r['kind'], r['name'], r['remndr_amt']) for r in fb3]}", flush=True)
