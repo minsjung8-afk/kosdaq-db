@@ -164,6 +164,17 @@ def main():
         import mezz
         if a.debug:
             mezz.debug(con, a.debug)
+        elif a.type == "철회스캔":          # 2026-11-29: 잔액 근거 없는 회사의 주요사항보고서 목록에서 발행결정 철회를 찾아 mezz_event(철회) 기록 후 그 회사들 재파싱
+            held = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_outstanding WHERE remndr_amt IS NOT NULL")}
+            cand = [r[0] for r in con.execute("""SELECT DISTINCT i.corp_code FROM mezz_issue i WHERE i.kind IN ('CB','BW','EB') AND COALESCE(i.pymd, i.bddd, '') >= date('now','-4 years')""")]
+            cand = [c for c in cand if c not in held]
+            if a.limit:
+                cand = cand[:a.limit]
+            n = __import__("delta").scan_withdrawals(con, cand)
+            if n:
+                hit = [r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_event WHERE kind='철회'")]
+                con.execute("DELETE FROM mezz_checked WHERE corp_code IN (%s)" % ",".join("?" * len(hit)), hit); con.commit()
+                mezz.run(set(hit), new_only=True, issues=False)
         elif a.type == "미확인재파싱":       # 2026-11-27 v6: CB·BW·EB 발행결정은 있는데 미상환 행이 없는 회사만 최신 정기보고서를 다시 읽기(발행결정 API 생략, 회사당 2회)
             held = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_outstanding WHERE report_nm NOT LIKE '%※%'")}   # 폴백(※)으로 만든 행은 규칙이 바뀔 수 있으니 다시 평가
             cand = [r[0] for r in con.execute("""SELECT DISTINCT i.corp_code FROM mezz_issue i JOIN company c ON c.corp_code=i.corp_code
