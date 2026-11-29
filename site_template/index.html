@@ -886,7 +886,8 @@ async function open(code){
     const mo=d.mezz_out||[], mi=d.mezz_issue||[];
     h+=`<section><h3>3-2. 기발행 메자닌 (CB · BW · EB · 종류주식)</h3>`;
     if(!mo.length&&!mi.length){ const ck=d.mezz_chk; // 2026-11-29 사용자: '없음'(최신 정기보고서까지 점검)과 '미점검' 구분
-      h+=(ck&&ck.report_nm)?`<div class="src">미상환 메자닌 없음 · 최근 3년 발행결정 공시 없음 — <b>${esc(String(ck.report_nm||'').replace(/#v\d+$/,''))}</b>까지 점검 완료(${esc(String(ck.at||'').slice(0,10))}, 발행실적표·재무제표 주석 포함)</div>`
+      h+=(ck&&/^정기보고서 없음/.test(String(ck.report_nm||'')))?`<div class="src" style="border-color:var(--warn)">메자닌 <b>확인 불가</b> · 최근 3년 발행결정 공시 없음 — 최근 15개월 내 DART 정기보고서(사업·반기·분기)가 없어 발행실적표·주석 점검을 못 함(${esc(String(ck.at||'').slice(0,10))} 확인). 비상장·미제출사이므로 감사보고서·회사 제공 자료로 사채 잔액을 직접 확인하세요</div>`
+        :(ck&&ck.report_nm)?`<div class="src">미상환 메자닌 없음 · 최근 3년 발행결정 공시 없음 — <b>${esc(String(ck.report_nm||'').replace(/#v\d+$/,''))}</b>까지 점검 완료(${esc(String(ck.at||'').slice(0,10))}, 발행실적표·재무제표 주석 포함)</div>`
             :`<div class="src" style="border-color:var(--warn)">메자닌 <b>미점검</b> · 최근 3년 발행결정 공시 없음 — 정기보고서(발행실적표·주석) 점검 전이므로 ‘없음’으로 단정하지 마세요 (‘mezz 전수점검’ 실행 대기)</div>`; }
     else{
       const tmOf=t=>{const m=String(t||'').match(/(\d+)\s*회|^(\d+)$/); return m?(m[1]||m[2]):null;};
