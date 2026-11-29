@@ -382,14 +382,16 @@ def outstanding_from_issue_table(xml_text, issues, own=None, events=None, rcept_
     v6-4: 회사명 '당사/-/빈칸'은 자기 발행분으로 간주(펩트론), 같은 날짜 행이 하나뿐이면 금액이 달라도(외화 EB 등) 짝짓되 회차명에 표기(LG화학)."""
     out = []
     used = set()
-    tab = issue_table_rows(xml_text)
-    own_rows = [it for it in tab if it["isu"] and not (it["cmpy"] and own and not re.fullmatch(r"\s*(당사|본사|회사|당\s*회사|-|㈜|\(주\))?\s*", it["cmpy"]) and not _is_own(it["cmpy"], own))]
+    tab = [it for it in issue_table_rows(xml_text) if it["isu"]]
+    def _own_row(it):                                      # 회사명 칸이 당사/빈칸이거나 보고 회사명과 맞으면 자기 발행분(한글 표기 '에이치디현대' vs 'HD현대' 같은 불일치는 금액 일치 경로에서 구제)
+        return not it["cmpy"] or not own or bool(re.fullmatch(r"\s*(당사|본사|회사|당\s*회사|-|㈜|\(주\))?\s*", it["cmpy"])) or _is_own(it["cmpy"], own)
+    own_rows = tab
     for it in own_rows:
         rec = it["rec"].replace(" ", "")
         settled = ("미상환" not in rec) and bool(re.search(r"상환|전환|행사|교환|소각", rec))   # 상환·전환 완료 행도 짝지어 잔액 0으로 기록(미확인과 구분)
         if not settled and "미상환" not in rec:
             continue
-        same_day = sum(1 for x in own_rows if x["isu"] == it["isu"])
+        same_day = sum(1 for x in own_rows if x["isu"] == it["isu"] and _own_row(x))
         for iss in issues:
             if iss["rcept_no"] in used or iss["kind"] not in ("CB", "BW", "EB") or not iss.get("pymd"):
                 continue
@@ -397,8 +399,8 @@ def outstanding_from_issue_table(xml_text, issues, own=None, events=None, rcept_
                 continue
             face = iss.get("face_amt") or 0
             amt_ok = not (face and it["amt"] and abs(face - it["amt"]) > max(it["unit"], face * 0.01))
-            if not amt_ok and not (same_day == 1 and (not it["amt"] or re.search(r"전환|교환|신주|외화|USD|\$", it["knd"] + it["rate"]) or it["amt"] < face * 0.5)):
-                continue                                   # 금액 불일치: 그날 발행 행이 하나뿐이고 외화·메자닌 표시가 있을 때만 허용
+            if not amt_ok and not (_own_row(it) and same_day == 1 and (not it["amt"] or re.search(r"전환|교환|신주|외화|USD|\$", it["knd"] + it["rate"]) or it["amt"] < face * 0.5)):
+                continue                                   # 금액 불일치: 자기 발행 행이고 그날 발행 행이 하나뿐이며 외화·메자닌 표시가 있을 때만 허용(납입일+권면총액 일치는 회사명 불문)
             used.add(iss["rcept_no"])
             tag = "" if amt_ok else f" (발행실적표 금액 {it['amt']/1e8:,.1f}억≠권면 — 외화 등, 권면총액 기준)"
             base = f"제{iss.get('tm')}회 {iss.get('bd_knd') or iss['kind']}" if iss.get("tm") else (iss.get("bd_knd") or iss["kind"])
