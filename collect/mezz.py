@@ -309,6 +309,8 @@ def _parse_tables(seg, out, lead_extra="", own=None, pre=""):
                 m = re.search(r"^(.{2,30}?)(?:\(주\)|㈜|주식회사)", sk.strip())
                 if m and not _is_own(m.group(0), own):
                     row = None
+            if row and _PREF_RE.search(row["name"]) and "사채" not in row["name"]:   # 2026-11-29 실리콘투 '제21회 기명식 사모 상환전환주식(RCS)' 3,000억이 CB로 잡힘 → 주식(종류주식)은 사채 잔액이 아님
+                row["kind"] = "종류주식"
             if row and not any(r["kind"] == row["kind"] and r["name"] == row["name"] and r["isu_dd"] == row["isu_dd"] for r in out):
                 out.append(row)
     return len(out) - n0
@@ -346,6 +348,7 @@ def extract_outstanding(xml_text, names=None):
 
 
 # ---------- 2-b) 2026 양식 폴백: 채무증권 발행실적 표(ACODE BSS_PIS_*) + 발행결정 공시 ----------
+_PREF_RE = re.compile(r"우선주|상환전환주식|전환상환주식|전환주식|RCPS|\bRCS\b|\bCPS\b", re.I)   # 상환전환우선주 등 종류주식(사채 아님)
 _PIS_RE = re.compile(r'A(?:CODE|UNIT)="BSS_PIS_([A-Z]+)"', re.I)
 
 
@@ -679,7 +682,7 @@ def fetch_outstanding(con, corp_code):
                 if it["cmpy"] and not (re.fullmatch(r"\s*(당사|본사|회사|-)?\s*", it["cmpy"]) or _is_own(it["cmpy"], own)):
                     continue
                 k = _classify(it["knd"])
-                if not k:
+                if not k or (_PREF_RE.search(it["knd"]) and "사채" not in it["knd"]):   # 채무증권 표에 종류주식이 섞일 일은 없지만 '상환전환우선주' 류는 사채가 아니므로 제외
                     continue
                 rows.append({"kind": k, "name": f"{it['knd'][:30]} {it['isu']} (발행실적표 '{it['rec']}'·발행결정 공시 미보유)"[:80], "isu_dd": it["isu"], "exprd_dd": it["mtd"],
                              "face_amt": it["amt"] or None, "cv_rt": None, "cv_prc": None,
