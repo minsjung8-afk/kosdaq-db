@@ -382,7 +382,9 @@ def outstanding_from_issue_table(xml_text, issues, own=None, events=None, rcept_
     out = []
     used = set()
     for it in issue_table_rows(xml_text):
-        if "미상환" not in it["rec"].replace(" ", "") or not it["isu"]:
+        rec = it["rec"].replace(" ", "")
+        settled = ("미상환" not in rec) and bool(re.search(r"상환|전환|행사|교환|소각", rec))   # 상환·전환 완료 행도 짝지어 잔액 0으로 기록(미확인과 구분)
+        if (not settled and "미상환" not in rec) or not it["isu"]:
             continue
         if it["cmpy"] and own and not _is_own(it["cmpy"], own):
             continue                                       # 종속회사 발행분 제외(별도 기준)
@@ -395,6 +397,11 @@ def outstanding_from_issue_table(xml_text, issues, own=None, events=None, rcept_
             if face and it["amt"] and abs(face - it["amt"]) > max(it["unit"], face * 0.01):
                 continue
             used.add(iss["rcept_no"])
+            if settled:
+                nm = (f"제{iss.get('tm')}회 {iss.get('bd_knd') or iss['kind']}" if iss.get("tm") else (iss.get("bd_knd") or iss["kind"])) + f" (발행실적표 '{it['rec']}')"
+                out.append({"kind": iss["kind"], "name": nm[:80], "isu_dd": iss["pymd"], "exprd_dd": it["mtd"] or iss.get("mtd"), "face_amt": face or None,
+                            "cv_rt": iss.get("cv_rt"), "cv_prc": iss.get("cv_prc"), "remndr_amt": 0, "remndr_stock": 0, "period": None})
+                break
             partial = "일부" in it["rec"]
             rem = face or None
             if partial and face:
