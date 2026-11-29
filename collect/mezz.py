@@ -781,8 +781,12 @@ def fetch_outstanding(con, corp_code):
     return len(rows)
 
 
-def run(corp_codes=None, years=3, new_only=False, issues=True):
-    """issues=False: 발행결정 API(회사당 4~5회)를 건너뛰고 미상환 현황만(회사당 2회) 다시 읽는다 — v6 재파싱용."""
+def run(corp_codes=None, years=3, new_only=False, issues=True, budget_sec=None):
+    """issues=False: 발행결정 API(회사당 4~5회)를 건너뛰고 미상환 현황만(회사당 2회) 다시 읽는다 — v6 재파싱용.
+    budget_sec: 시간 예산(초). 2026-11-30: v6 승격(11-27) 뒤 catchup이 매일 밤 mezz 단계에서만 200분을 다 쓰고 강제 종료(exit 137)돼
+    biz·summarize·rating·fin·quarters가 사흘째 미실행 → 예산 안에서만 돌고, 미상환 잔액 보유사·발행결정 보유사를 먼저 본다(잔액 최우선)."""
+    import time as _time
+    t0 = _time.time()
     con = connect()
     cs = [r[0] for r in con.execute("SELECT corp_code FROM company ORDER BY corp_name")]
     if corp_codes:
@@ -791,9 +795,19 @@ def run(corp_codes=None, years=3, new_only=False, issues=True):
         done = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_checked WHERE report_nm LIKE ?", (f"%#v{PARSER_VER}",))}
         cs = [c for c in cs if c not in done]
         print(f"[mezz] --new-only: 미수집 {len(cs)}사", flush=True)
+    held = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_outstanding WHERE COALESCE(remndr_amt,0) > 0")}
+    has_iss = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_issue WHERE kind IN ('CB','BW','EB')")}
+    listed = {r[0] for r in con.execute("SELECT corp_code FROM company WHERE COALESCE(market,'') IN ('KOSDAQ','KOSPI','KONEX')")}
+    cs.sort(key=lambda c: (0 if c in held else 1, 0 if c in has_iss else 1, 0 if c in listed else 1))   # 잔액 보유 → 발행결정 보유 → 상장 → 나머지(순서는 안정 정렬로 회사명순 유지)
+    if budget_sec:
+        print(f"[mezz] 시간 예산 {int(budget_sec // 60)}분 · 우선 대상: 잔액 보유 {sum(1 for c in cs if c in held)}사 · 발행결정 보유 {sum(1 for c in cs if c in has_iss and c not in held)}사", flush=True)
     iss = outs = 0
+    conn_fail = 0                                          # 연속 연결 실패(ConnectTimeout 등) — 5회면 DART 장애로 보고 단계 종료(2026-11-29 밤 3시간 무진행)
     recent = {r[0] for r in con.execute("SELECT corp_code FROM fetch_log WHERE job='mezz_issue' AND status='ok' AND at >= date('now','-7 days')")}
     for i, cc in enumerate(cs, 1):
+        if budget_sec and _time.time() - t0 > budget_sec:
+            print(f"[mezz] 시간 예산 소진 — {i - 1}/{len(cs)}에서 중단(남은 {len(cs) - i + 1}사는 다음 실행)", flush=True)
+            break
         if issues and cc not in recent:                    # 발행결정 API 4종은 7일 내 조회했으면 생략(한도 절약)
             try:
                 iss += fetch_issue_decisions(con, cc, years)
@@ -803,16 +817,28 @@ def run(corp_codes=None, years=3, new_only=False, issues=True):
                 if "한도" in str(e):
                     print(f"[mezz] DART 일일 한도 도달 — {i}/{len(cs)}에서 중단(내일 --new-only로 이어서)", flush=True)
                     break
+                if "연결 실패" in str(e) or "HTTP 실패" in str(e):
+                    conn_fail += 1
+                    if conn_fail >= 5:
+                        print(f"[mezz] DART 연결 실패 5회 연속 — {i}/{len(cs)}에서 중단(장애로 판단, 다음 실행에 이어서)", flush=True)
+                        break
+                    continue
         try:
             n = fetch_outstanding(con, cc)
             if n > 0:
                 outs += 1
             log(con, cc, "mezz", "ok", n)
+            conn_fail = 0
         except Exception as e:  # noqa
             log(con, cc, "mezz", "fail", e)
             if "한도" in str(e):
                 print(f"[mezz] DART 일일 한도 도달 — {i}/{len(cs)}에서 중단(내일 --new-only로 이어서)", flush=True)
                 break
+            if "연결 실패" in str(e) or "HTTP 실패" in str(e):
+                conn_fail += 1
+                if conn_fail >= 5:
+                    print(f"[mezz] DART 연결 실패 5회 연속 — {i}/{len(cs)}에서 중단(장애로 판단, 다음 실행에 이어서)", flush=True)
+                    break
         if i % 100 == 0:
             print(f"[mezz] {i}/{len(cs)}, 발행결정 {iss}건, 미상환 보유 {outs}사", flush=True)
     log(con, "-", "mezz", "ok", f"{len(cs)} companies / issues {iss} / outstanding {outs}")
