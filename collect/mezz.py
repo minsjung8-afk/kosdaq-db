@@ -626,6 +626,17 @@ def debug(con, stock_codes):
         nseg = notes_segment(xml)
         nrows = notes_mezz_rows(xml)
         print(f"[mezz-debug]   주석 구간 {nseg} · 주석 메자닌 행 {len(nrows)}: {[(n['tm'], n['kind'], round(n['val']/1e8,2), n['face_col']) for n in nrows[:10]]}", flush=True)
+        if nseg and not nrows:                               # 주석에서 행을 못 찾으면 표 머리글·첫 행을 덤프(올릭스 2026-11-27)
+            body = xml[nseg[0]:nseg[1]]; k = 0
+            for tm in re.finditer(r"<TABLE[^>]*>(.*?)</TABLE>", body, flags=re.S | re.I):
+                if not re.search(r"전환사채|신주인수권부사채|교환사채", tm.group(1)):
+                    continue
+                trs = re.findall(r"<TR[^>]*>(.*?)</TR>", tm.group(1), flags=re.S | re.I)
+                rws = [[_strip(c[2]).replace("\n", " ").strip()[:30] for c in CELL_RE.findall(tr)] for tr in trs[:4]]
+                print(f"[mezz-debug]   주석표@{tm.start()} 단위 {_unit(_strip(body[max(0, tm.start()-1500):tm.start()]))}: {rws}", flush=True)
+                k += 1
+                if k >= 8:
+                    break
         fb3 = outstanding_from_notes(xml, issues, events, f"{rcept[:4]}-{rcept[4:6]}-{rcept[6:8]}", notes=nrows)
         print(f"[mezz-debug]   주석 폴백 행 {len(fb3)}: {[(r['kind'], r['name'], r['remndr_amt']) for r in fb3]}", flush=True)
         # 2026-11-27 진단: 2026년 정기보고서 양식에서 '미상환 전환사채 발행현황' 제목(TITLE)이 사라짐 → 전환·교환·신주인수권 문구가 나오는 자리(직전 제목·문단/표 머리)를 덤프
