@@ -684,6 +684,10 @@ def fetch_outstanding(con, corp_code):
         prior = [i for i in issues if i["kind"] == k and (i.get("bddd") or i.get("pymd") or "") <= (e.get("rcept_dt") or "")]
         if prior:
             latest = max(prior, key=lambda i: i.get("bddd") or i.get("pymd") or "")
+            redo = [i for i in issues if i["kind"] == k and str(i.get("tm") or "") == str(latest.get("tm") or "") and i["rcept_no"] != latest["rcept_no"]
+                    and (i.get("bddd") or i.get("pymd") or "") > (e.get("rcept_dt") or "")]
+            if redo:                                       # 같은 회차를 철회 뒤 다시 결의(형지I&C 10회) → 회차명이 같아 0으로 덮이면 안 되므로 보류
+                continue
             wd_keys.add((latest["kind"], str(latest.get("tm") or ""), latest["rcept_no"]))
     for iss in issues:                                     # 발행결정 철회 공시(수시공시 스캔)가 있는 회차 → 잔액 0 '발행 철회'
         key = (iss["kind"], str(iss.get("tm") or ""))
