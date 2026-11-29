@@ -120,11 +120,40 @@ def fetch_issue_decisions(con, corp_code, years=3):
 
 
 # ---------- 2) 미상환 현황(정기보고서 본문) ----------
+_SENTINEL = "00126380"      # 삼성전자 — 정기보고서가 반드시 있는 회사
+_sentinel_ok_at = 0.0
+
+
+def _list_api_alive():
+    """2026-11-29 전수점검 1·3·4·5차에서 DART list API가 특정 시간대(예 10:48~11:15 UTC)에 모든 회사에 대해 빈 목록(013)을 돌려줘
+    GS칼텍스·KB손해보험·DB캐피탈 등 분기보고서가 있는 회사 수천 곳이 '정기보고서 없음'으로 잘못 기록됨.
+    빈 목록을 받으면 삼성전자 정기보고서 목록으로 API 상태를 확인(30초 캐시)하고, 그것도 비면 60초씩 최대 5회 기다린 뒤 예외로 중단한다."""
+    global _sentinel_ok_at
+    import time
+    if time.time() - _sentinel_ok_at < 30:
+        return True
+    bgn = (date.today() - timedelta(days=455)).strftime("%Y%m%d")
+    for i in range(6):
+        js = dart_get("list", corp_code=_SENTINEL, bgn_de=bgn, end_de=date.today().strftime("%Y%m%d"), pblntf_ty="A", page_count=10)
+        if any(re.search(r"(사업|반기|분기)보고서", r["report_nm"]) for r in js.get("list", [])):
+            _sentinel_ok_at = time.time()
+            return True
+        if i < 5:
+            print(f"[mezz] DART list 응답 이상(삼성전자 정기보고서도 0건) — 60초 대기 {i + 1}/5", flush=True)
+            time.sleep(60)
+    return False
+
+
 def latest_periodic_report(corp_code):
     """최근 15개월 내 정기보고서(사업·반기·분기) 중 최신 1건 → (rcept_no, report_nm)"""
     bgn = (date.today() - timedelta(days=455)).strftime("%Y%m%d")
     js = dart_get("list", corp_code=corp_code, bgn_de=bgn, end_de=date.today().strftime("%Y%m%d"), pblntf_ty="A", page_count=100)
     cands = [r for r in js.get("list", []) if re.search(r"(사업|반기|분기)보고서", r["report_nm"])]
+    if not cands:
+        if not _list_api_alive():
+            raise RuntimeError("DART 한도/장애 의심: list API가 삼성전자 정기보고서도 0건으로 응답 — '정기보고서 없음' 기록 없이 중단")
+        js = dart_get("list", corp_code=corp_code, bgn_de=bgn, end_de=date.today().strftime("%Y%m%d"), pblntf_ty="A", page_count=100)   # API 정상 확인 후 1회 재조회
+        cands = [r for r in js.get("list", []) if re.search(r"(사업|반기|분기)보고서", r["report_nm"])]
     if not cands:
         return None, None
     cands.sort(key=lambda r: r["rcept_dt"], reverse=True)
