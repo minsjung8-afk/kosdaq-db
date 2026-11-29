@@ -156,7 +156,12 @@ def latest_periodic_report(corp_code):
         cands = [r for r in js.get("list", []) if re.search(r"(사업|반기|분기)보고서", r["report_nm"])]
     if not cands:
         return None, None
-    cands.sort(key=lambda r: r["rcept_dt"], reverse=True)
+    # 2026-11-30 메드팩토: 접수일 최신이 '[첨부정정]사업보고서 (2025.12)'(11-25)라 분기보고서 (2026.09)(11-14)를 제치고 선택됨 → 첨부정정은 본문 없는 zip이 아니어서 BadZipFile로 매번 실패.
+    # 보고 기간(괄호 YYYY.MM) 최신 → 본문 있는 보고서(첨부정정·첨부추가 제외) 우선 → 접수일 최신 순.
+    def _key(r):
+        m = re.search(r"\((\d{4}\.\d{2})\)", r["report_nm"])
+        return (m.group(1) if m else "0000.00", 0 if re.match(r"\[첨부", r["report_nm"]) else 1, r["rcept_dt"])
+    cands.sort(key=_key, reverse=True)
     return cands[0]["rcept_no"], cands[0]["report_nm"]
 
 
