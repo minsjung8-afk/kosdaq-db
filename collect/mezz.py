@@ -670,6 +670,26 @@ def fetch_outstanding(con, corp_code):
                 rows = outstanding_from_notes(xml, issues, events, rd)
                 if rows:
                     src = f"{nm} ※재무제표 주석 기준"
+        else:                                              # 발행결정이 DB에 없는 회사(3년 넘은 CB만 남은 경우, 2026-11-29 전수점검): 발행실적표의 종류 표기 + 주석 액면 근거만으로
+            rd = f"{rcept[:4]}-{rcept[4:6]}-{rcept[6:8]}"
+            own = {"names": [_norm_co(n) for n in names], "first": None}
+            for it in issue_table_rows(xml):
+                if not it["isu"] or "미상환" not in it["rec"].replace(" ", "") or not re.search(r"전환|교환|신주인수", it["knd"]):
+                    continue
+                if it["cmpy"] and not (re.fullmatch(r"\s*(당사|본사|회사|-)?\s*", it["cmpy"]) or _is_own(it["cmpy"], own)):
+                    continue
+                k = _classify(it["knd"])
+                if not k:
+                    continue
+                rows.append({"kind": k, "name": f"{it['knd'][:30]} {it['isu']} (발행실적표 '{it['rec']}'·발행결정 공시 미보유)"[:80], "isu_dd": it["isu"], "exprd_dd": it["mtd"],
+                             "face_amt": it["amt"] or None, "cv_rt": None, "cv_prc": None,
+                             "remndr_amt": (it["amt"] or None) if "일부" not in it["rec"] else None, "remndr_stock": None, "period": None})
+            if rows:
+                src = f"{nm} ※발행실적표 상환여부 기준"
+            else:
+                rows = outstanding_from_notes(xml, [], events, rd)
+                if rows:
+                    src = f"{nm} ※재무제표 주석 기준"
     # 보고서 기준일 이후 납입된 발행결정(아직 어느 표에도 없음) → 발행결정 권면총액 기준, 납입 예정이면 잔액 미기재
     rd0 = f"{rcept[:4]}-{rcept[4:6]}-{rcept[6:8]}"
     _m = re.search(r"\((\d{4})\.(\d{2})\)", nm or "")
