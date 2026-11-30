@@ -61,15 +61,52 @@ def annual_done(con):
     return s
 
 
+_RUN_ID = (__import__("os").environ.get("GITHUB_RUN_ID") or "local") + "-" + str(__import__("os").getpid())   # 체인 하위 프로세스마다 별도 행
+
+
+def _usage_table(con):
+    con.execute("CREATE TABLE IF NOT EXISTS dart_usage (dt TEXT, job TEXT, calls INTEGER, finished_at TEXT)")
+    cols = {r[1] for r in con.execute("PRAGMA table_info(dart_usage)")}
+    if "run_id" not in cols:
+        con.execute("ALTER TABLE dart_usage ADD COLUMN run_id TEXT")
+        con.commit()
+
+
+def init_usage(con, job):
+    """2026-11-30: 시작 시 오늘 누적을 common.BASE에 넣고(자체 상한 8,500 판단용), 100콜마다 중간 기록 콜백 등록 — 강제 종료된 run의 호출도 누적에 잡히게."""
+    import common, datetime
+    try:
+        _usage_table(con)
+        today = datetime.date.today().isoformat()
+        common.BASE = con.execute("SELECT COALESCE(SUM(calls),0) FROM dart_usage WHERE dt=? AND COALESCE(run_id,'')<>?", (today, _RUN_ID)).fetchone()[0]
+        def flush():                      # 병렬 수집은 워커 스레드에서 호출되므로 스레드 전용 연결을 새로 연다
+            import sqlite3
+            c2 = sqlite3.connect(common.DB_PATH, timeout=60)
+            try:
+                c2.execute("DELETE FROM dart_usage WHERE dt=? AND run_id=?", (today, _RUN_ID))
+                c2.execute("INSERT INTO dart_usage (dt, job, calls, finished_at, run_id) VALUES (?,?,?,?,?)",
+                           (today, job, common.CALLS, datetime.datetime.now().isoformat(timespec="seconds"), _RUN_ID))
+                c2.commit()
+            finally:
+                c2.close()
+        common._flush = flush
+        print(f"[run] DART 오늘 누적 {common.BASE:,}콜 · 자체 상한 {common.SOFT_CAP:,} · 공식 10,000", flush=True)
+    except Exception as e:  # noqa
+        print("[run] 사용량 초기화 실패:", e)
+
+
 def record_usage(con, job):
     import common, datetime
     try:
-        con.execute("CREATE TABLE IF NOT EXISTS dart_usage (dt TEXT, job TEXT, calls INTEGER, finished_at TEXT)")
+        _usage_table(con)
+        today = datetime.date.today().isoformat()
         if common.CALLS:
-            con.execute("INSERT INTO dart_usage VALUES (?,?,?,?)", (datetime.date.today().isoformat(), job, common.CALLS, datetime.datetime.now().isoformat(timespec="seconds")))
+            con.execute("DELETE FROM dart_usage WHERE dt=? AND run_id=?", (today, _RUN_ID))
+            con.execute("INSERT INTO dart_usage (dt, job, calls, finished_at, run_id) VALUES (?,?,?,?,?)",
+                        (today, job, common.CALLS, datetime.datetime.now().isoformat(timespec="seconds"), _RUN_ID))
             con.commit()
-        tot = con.execute("SELECT COALESCE(SUM(calls),0) FROM dart_usage WHERE dt=?", (datetime.date.today().isoformat(),)).fetchone()[0]
-        print(f"[run] DART 호출 이번 {common.CALLS:,}콜 · 오늘 누적 {tot:,}콜 / 10,000", flush=True)
+        tot = con.execute("SELECT COALESCE(SUM(calls),0) FROM dart_usage WHERE dt=?", (today,)).fetchone()[0]
+        print(f"[run] DART 호출 이번 {common.CALLS:,}콜 · 오늘 누적 {tot:,}콜 / 10,000 (자체 상한 {common.SOFT_CAP:,})", flush=True)
     except Exception as e:  # noqa
         print("[run] 사용량 기록 실패:", e)
 
@@ -106,6 +143,7 @@ def main():
         for m in a.market:
             listing.run(limit=a.limit, market=m, skip_existing=a.new_only)
     con = connect()
+    init_usage(con, a.job)
     pairs = corp_pairs(con, a.limit)
     if a.codes:
         want = set(a.codes); pairs = [p for p in corp_pairs(con) if p[1] in want or p[0] in want]   # 종목코드 또는 DART 고유번호(비상장은 U+고유번호)
@@ -203,6 +241,33 @@ def main():
             con.commit()
             print(f"[mezz] 발행결정 있으나 미상환 미확인 {len(cand)}사 재파싱(v6)", flush=True)
             mezz.run(set(cand), new_only=True, issues=False)
+        elif a.type == "결정보강":           # 2026-11-30: 미상환 잔액 회차(제N회)에 대응하는 발행결정이 DB에 없는 회사만 발행결정 5년 재수집(회사당 4~5콜) — 3년 수집 범위 밖 발행분
+            import re as _re
+            have = {(r[0], r[1], str(r[2] or "").strip()) for r in con.execute("SELECT corp_code, kind, tm FROM mezz_issue WHERE kind IN ('CB','BW','EB')")}
+            cand = []
+            for r in con.execute("""SELECT corp_code, kind, name, SUM(COALESCE(remndr_amt,0)) amt FROM mezz_outstanding
+                                    WHERE kind IN ('CB','BW','EB') AND COALESCE(remndr_amt,0) > 0 GROUP BY corp_code, kind, name"""):
+                m = _re.search(r"(\d+)\s*회", r["name"] or "")
+                tm = m.group(1) if m else None
+                if tm and (r["corp_code"], r["kind"], tm) not in have and not any((r["corp_code"], r["kind"], t) in have for t in (tm.lstrip("0"), tm.zfill(2), tm.zfill(3))):
+                    cand.append((r["corp_code"], r["amt"]))
+            seen = set(); cand = [c for c, _ in sorted(cand, key=lambda x: -x[1]) if not (c in seen or seen.add(c))]   # 잔액 큰 회사부터
+            if a.limit:
+                cand = cand[:a.limit]
+            print(f"[mezz] 결정보강: 잔액 회차에 발행결정 없는 {len(cand)}사 → 발행결정 5년 재수집", flush=True)
+            n = 0
+            for i, cc in enumerate(cand, 1):
+                try:
+                    n += mezz.fetch_issue_decisions(con, cc, years=5)
+                    mezz.log(con, cc, "mezz_issue", "ok", "결정보강 5y")
+                except Exception as e:  # noqa
+                    mezz.log(con, cc, "mezz_issue", "fail", e)
+                    if "한도" in str(e):
+                        print(f"[mezz] 한도 — {i}/{len(cand)}에서 중단", flush=True); break
+                if i % 50 == 0:
+                    print(f"[mezz] 결정보강 {i}/{len(cand)} · 발행결정 {n}건", flush=True)
+            con.commit()
+            print(f"[mezz] 결정보강 완료 {len(cand)}사 · 발행결정 {n}건 추가/갱신", flush=True)
         elif a.type == "보유재파싱":         # 2026-10-28: 미상환 메자닌이 있는 회사만 v5 파서(종속회사 발행분 제외)로 다시 읽기
             held = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_outstanding")}
             print(f"[mezz] 미상환 보유 {len(held)}사 재파싱", flush=True)

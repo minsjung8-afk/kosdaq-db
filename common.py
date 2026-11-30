@@ -104,6 +104,26 @@ _LOCK = _th.Lock()
 
 QUOTA_HIT = False   # DART 일일 한도 도달 여부(catchup 체인 중단용)
 
+# 2026-11-30 자체 일일 상한: DART 공식 10,000콜 전에 멈춰 야간 catchup 몫을 남긴다. run.py가 시작 시 오늘 누적(BASE)을 넣고,
+# 100콜마다 _flush로 dart_usage에 중간 기록(200분 강제 종료된 run의 호출이 누락되던 문제). 초과 시 '한도' 예외 → 각 수집 루프의 한도 처리로 중단.
+SOFT_CAP = int(os.environ.get("DART_SOFT_CAP", "8500"))
+BASE = 0            # 오늘 이전 run들의 누적 호출(run.py 시작 시 설정)
+_flush = None       # run.py가 넣는 콜백: 현재 run의 CALLS를 dart_usage에 기록
+
+
+def _tick():
+    """호출 1회 계수 + 상한 검사(_LOCK 안에서 호출)."""
+    global CALLS, QUOTA_HIT
+    if SOFT_CAP and BASE + CALLS >= SOFT_CAP:
+        QUOTA_HIT = True
+        raise RuntimeError(f"DART 자체 일일 한도 {SOFT_CAP:,}콜 도달(오늘 누적 {BASE + CALLS:,}) — 한도")
+    CALLS += 1
+    if _flush and CALLS % 100 == 0:
+        try:
+            _flush()
+        except Exception:  # noqa
+            pass
+
 
 def dart_get(endpoint: str, retry: int = 3, **params):
     """DART JSON API 호출. status 000 이외는 예외. 초당 호출 간격 유지."""
@@ -115,7 +135,7 @@ def dart_get(endpoint: str, retry: int = 3, **params):
             if gap > 0:
                 time.sleep(gap)
             _last_call = time.time()
-            CALLS += 1
+            _tick()
         try:
             r = requests.get(f"{DART_BASE}/{endpoint}.json", params=params, headers=UA, timeout=30)
         except requests.RequestException as e:          # 2026-10-25: 연결 거부·타임아웃도 재시도(감사보고서 대량 수집 중 'Max retries exceeded' 연발)
@@ -144,7 +164,7 @@ def dart_get_binary(endpoint: str, **params) -> bytes:
     global CALLS, QUOTA_HIT
     params = {"crtfc_key": api_key(), **params}
     with _LOCK:
-        CALLS += 1
+        _tick()
     for i in range(3):
         try:
             r = requests.get(f"{DART_BASE}/{endpoint}.xml", params=params, headers=UA, timeout=60)
