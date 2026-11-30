@@ -115,8 +115,64 @@ def run(con=None, sample=12):
         if (cc, fs, py, rc) in ta and ta[(cc, fs, py, rc)] is None:
             add("전년동기 재무상태표 없음", cc, f"{fs} {py} {rc}")
 
+    # 2026-11-30 메자닌(잔액 최우선) 상태 점검 — 11-27 v6 승격 뒤 잔액 보유 416사가 2주 지난 반기 기준으로 남아 있던 것을 수작업으로 찾았던 일의 재발 방지
+    mezz = {}
+    try:
+        import re as _re
+        PV = None
+        try:
+            import mezz as _mz
+            PV = _mz.PARSER_VER
+        except Exception:  # noqa
+            pass
+        chk = {}
+        for r in con.execute("SELECT corp_code, rcept_no, report_nm, at FROM mezz_checked ORDER BY corp_code, rcept_no"):
+            chk[r[0]] = (r[2] or "", r[3] or "")                     # rcept_no DESC와 같은 효과: 본 보고서('2026…')가 ''(없음 표시)보다 뒤에 와 덮어씀
+        held = {}
+        for r in con.execute("SELECT corp_code, report_nm, SUM(COALESCE(remndr_amt,0)) FROM mezz_outstanding WHERE COALESCE(remndr_amt,0)>0 AND kind<>'종류주식' GROUP BY corp_code"):
+            held[r[0]] = (r[1] or "", r[2] or 0)
+        latest = {}                                                 # fin_raw 기준 회사별 최신 보고기간(YYYY.MM) — 정기보고서가 DB에 들어온 증거
+        for r in con.execute("SELECT corp_code, MAX(bsns_year || CASE reprt_code WHEN '11013' THEN '.03' WHEN '11012' THEN '.06' WHEN '11014' THEN '.09' ELSE '.12' END) FROM fin_raw GROUP BY corp_code"):
+            latest[r[0]] = r[1] or ""
+        per = lambda nm: (m := _re.search(r"\((\d{4}\.\d{2})\)", nm or "")) and m.group(1) or ""
+        cur = lambda nm: bool(PV) and nm.endswith(f"#v{PV}")
+        st = {"잔액 보유": len(held), "점검 완료(현 파서)": 0, "정기보고서 없음": 0, "구 파서 점검": 0, "미점검": 0}
+        stale = []
+        for cc in names:
+            nm, at = chk.get(cc, ("", ""))
+            if nm.startswith("정기보고서 없음"):
+                st["정기보고서 없음"] += 1
+            elif cur(nm):
+                st["점검 완료(현 파서)"] += 1
+            elif nm:
+                st["구 파서 점검"] += 1
+            else:
+                st["미점검"] += 1
+            if cc in held:
+                src = per(held[cc][0]); lt = latest.get(cc, "")
+                if src and lt and lt > src:
+                    stale.append((cc, f"잔액 기준 {src} < 최신 재무 {lt} · {held[cc][1]/1e8:,.0f}억"))
+                if not cur(nm):
+                    add("메자닌 잔액 보유사 현 파서 미점검", cc, f"{per(held[cc][0]) or '-'} 기준 {held[cc][1]/1e8:,.0f}억")
+        stale.sort(key=lambda x: -held[x[0]][1])
+        for cc, dt in stale:
+            add("메자닌 잔액 갱신 대기(최신 보고서 미반영)", cc, dt)
+        # 같은 회사가 mezz 수집에서 3회 연속 실패 — 메드팩토처럼 조용히 반복 실패하던 회사를 드러낸다
+        last3 = defaultdict(list)
+        for r in con.execute("SELECT corp_code, job, status, msg FROM (SELECT corp_code, job, status, msg, at FROM fetch_log WHERE job IN ('mezz','mezz_issue') ORDER BY at DESC LIMIT 20000) ORDER BY at DESC"):
+            k = (r[0], r[1])
+            if len(last3[k]) < 3:
+                last3[k].append((r[2], r[3] or ""))
+        for (cc, job), lst in last3.items():
+            if len(lst) == 3 and all(s == "fail" for s, _ in lst) and cc in names:
+                add("메자닌 수집 3회 연속 실패", cc, f"{job}: {lst[0][1][:60]}")
+        mezz = {"parser_ver": PV, "status": st, "stale": len(stale)}
+        print(f"[dq] 메자닌 상태: " + " · ".join(f"{k} {v}사" for k, v in st.items()) + f" · 갱신 대기 {len(stale)}사", flush=True)
+    except Exception as e:  # noqa
+        print("[dq] 메자닌 상태 점검 실패:", e)
+
     total = len(names)
-    out = {"companies": total, "spac_excluded": len(spac), "checks": []}
+    out = {"companies": total, "spac_excluded": len(spac), "mezz": mezz, "checks": []}
     print(f"[dq] 데이터 품질 점검 — 전체 {total}사 (스팩 {len(spac)}사 제외)", flush=True)
     for key, lst in sorted(issues.items(), key=lambda x: -len({c for c, _ in x[1]})):
         ccs = sorted({c for c, _ in lst})
