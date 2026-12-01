@@ -85,6 +85,7 @@ def run(days=None, bgn=None, end=None):
         print(f"[delta] 최신 상태 ({bgn} > {end})")
         return
     page, n_list, n_mezz, n_major, n_evt = 1, 0, 0, 0, 0
+    new_dec = {}                                  # 2026-12-01: 신규 CB·BW·EB 발행결정 공시 회사 → 당일 발행결정 API 재수집(그동안 분기보고서 재파싱 때까지 3개월 공백)
     while True:
         js = dart_get("list", bgn_de=bgn, end_de=end, page_no=page, page_count=100)
         rows = js.get("list", [])
@@ -94,6 +95,8 @@ def run(days=None, bgn=None, end=None):
                 continue
             nm = (r.get("report_nm") or "").replace(" ", "")
             n_list += 1
+            if _MZ_DEC_RE.search(nm) or "기타주식" in nm and "발행결정" in nm or "상환전환우선주" in nm and "발행결정" in nm:
+                new_dec[cc] = r["rcept_no"]
             kind = next((v for k, v in MEZZ_KW.items() if k in nm), None) or _withdrawal_kind(nm, r["rcept_no"])
             if kind:
                 if con.execute("SELECT 1 FROM mezz_event WHERE rcept_no=?", (r["rcept_no"],)).fetchone():
@@ -124,8 +127,20 @@ def run(days=None, bgn=None, end=None):
         if page >= int(js.get("total_page") or 1) or not rows:
             break
         page += 1
+    n_dec = 0
+    if new_dec:
+        import mezz as _mz
+        for cc in new_dec:
+            try:
+                n_dec += _mz.fetch_issue_decisions(con, cc, years=1)
+                log(con, cc, "mezz_issue", "ok", f"delta {new_dec[cc]}")
+            except Exception as e:  # noqa
+                log(con, cc, "mezz_issue", "fail", f"delta {e}")
+                if "한도" in str(e):
+                    break
+        con.commit()
     log(con, "-", "delta", "ok", date.today().isoformat())
-    print(f"[delta] {bgn}~{end}: 목록 {page}p, 대상회사 공시 {n_list}건 · 메자닌 이벤트 {n_mezz} · 5%보고 {n_major} · 이벤트 {n_evt}", flush=True)
+    print(f"[delta] {bgn}~{end}: 목록 {page}p, 대상회사 공시 {n_list}건 · 메자닌 이벤트 {n_mezz} · 신규 발행결정 {len(new_dec)}사/{n_dec}건 · 5%보고 {n_major} · 이벤트 {n_evt}", flush=True)
 
 
 def scan_withdrawals(con, corp_codes, days=1500):

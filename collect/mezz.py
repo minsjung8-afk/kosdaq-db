@@ -808,7 +808,7 @@ def run(corp_codes=None, years=3, new_only=False, issues=True, budget_sec=None):
         print(f"[mezz] 시간 예산 {int(budget_sec // 60)}분 · 우선 대상: 잔액 보유 {sum(1 for c in cs if c in held)}사 · 발행결정 보유 {sum(1 for c in cs if c in has_iss and c not in held)}사", flush=True)
     iss = outs = 0
     conn_fail = 0                                          # 연속 연결 실패(ConnectTimeout 등) — 5회면 DART 장애로 보고 단계 종료(2026-11-29 밤 3시간 무진행)
-    recent = {r[0] for r in con.execute("SELECT corp_code FROM fetch_log WHERE job='mezz_issue' AND status='ok' AND at >= date('now','-7 days')")}
+    recent = {r[0] for r in con.execute("SELECT corp_code FROM fetch_log WHERE job='mezz_issue' AND status='ok' AND at >= date('now','-30 days')")}   # 2026-12-01: 7→30일(신규 발행결정은 delta가 당일 수집) — v6 재파싱 회사당 20초→7초
     for i, cc in enumerate(cs, 1):
         if budget_sec and _time.time() - t0 > budget_sec:
             print(f"[mezz] 시간 예산 소진 — {i - 1}/{len(cs)}에서 중단(남은 {len(cs) - i + 1}사는 다음 실행)", flush=True)
