@@ -28,6 +28,8 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Seoul                         # 2026-12-01: job 전체(사이트 빌드·백업 단계 포함) 한국시간 — 빌드 단계의 'DART 오늘 누적'이 UTC 날짜로 어제 값을 보던 문제
     timeout-minutes: 240   # 2026-11-22: catchup 300사 173분 실측 → 여유 확보(사용자 승인)
     permissions: { contents: read, actions: write }   # chain 자동 이어하기(gh workflow run)
     steps:
