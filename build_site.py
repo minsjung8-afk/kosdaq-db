@@ -115,8 +115,18 @@ def _mezz_ver():
 
 def _quarters(con, cc):
     """fin_kpi의 연간·분기(누적) 행에서 분기별 손익을 복원 → 최근 최대 12분기 [{label, rev, op, cogs, nd, ltm_rev, ltm_op, ltm_cogs, ltm_ebitda}].
+    라벨: 12월 결산은 '25.3Q', 비12월 결산(8월 결산 리츠 등)은 분기말 월 '26.08' — 2026-12-01 사용자 지적(대신밸류리츠 "25.4Q"가 2026.08 기간인데 2025년 실적으로 읽힘).
     1Q=1Q누적, 2Q=반기−1Q, 3Q=3Q누적−반기, 4Q=연간−3Q누적. 누락 분기는 None. LTM은 연속 4분기 합(없으면 None)."""
     out = {}
+    _a = q(con, "SELECT acc_mt FROM company WHERE corp_code=?", cc)
+    acc = int(_a[0]["acc_mt"]) if _a and str(_a[0]["acc_mt"] or "").strip().isdigit() else 12
+
+    def qlabel(y, qn):                            # 비12월 결산: 사업연도 시작 연도(DART 표기) + 분기 번호 → 분기말 'YY.MM'
+        if acc == 12:
+            return f"{y[2:]}.{qn}Q"
+        mm = ((acc + 3 * int(qn) - 1) % 12) + 1
+        yy = int(y) + (1 if mm <= acc else 0)
+        return f"{str(yy)[2:]}.{mm:02d}"
     for fs in ("CFS", "OFS"):
         rows = q(con, "SELECT bsns_year, reprt_code, revenue, op_income, ebitda, net_borrowings, cogs, rcept_no FROM fin_kpi WHERE corp_code=? AND fs_div=? ORDER BY bsns_year, reprt_code", cc, fs)
         if not rows:
@@ -131,7 +141,7 @@ def _quarters(con, cc):
                 r = cum[qn]
                 if r is None:
                     prevc = None if qn != "1" else prevc
-                    qs.append({"label": f"{y[2:]}.{qn}Q", "rev": None, "op": None, "ebitda": None, "cogs": None, "nd": None, "_y": y, "_q": qn})
+                    qs.append({"label": qlabel(y, qn), "rev": None, "op": None, "ebitda": None, "cogs": None, "nd": None, "_y": y, "_q": qn})
                     continue
                 # 2026-11-02: 누적이 줄어든 구간(3Q누적 < 반기 등)에서 한쪽이 '다음 해 보고서 전기 열'(':전기')·접수번호 없음이면 기준이 달라 차감값이 틀림 → 그 분기는 비움
                 mixed = bool(prevc and qn != "1" and r["revenue"] and prevc["revenue"] and r["revenue"] < prevc["revenue"] * 0.98
@@ -144,7 +154,7 @@ def _quarters(con, cc):
                     if prevc is None or prevc[k] is None:
                         return None
                     return r[k] - prevc[k]
-                qs.append({"label": f"{y[2:]}.{qn}Q", "rev": diff("revenue"), "op": diff("op_income"), "ebitda": diff("ebitda"), "cogs": diff("cogs"), "nd": r["net_borrowings"], "_y": y, "_q": qn})
+                qs.append({"label": qlabel(y, qn), "rev": diff("revenue"), "op": diff("op_income"), "ebitda": diff("ebitda"), "cogs": diff("cogs"), "nd": r["net_borrowings"], "_y": y, "_q": qn})
                 # 기준이 다른 쪽이 이번 행이면 다음 분기 차감에도 쓰지 않음(24.3Q 전기 열 → 24.4Q = 연간 − 3Q도 틀림)
                 prevc = None if (mixed and ((not (r["rcept_no"] or "")) or (r["rcept_no"] or "").endswith(":전기"))) else r
         # 뒤에서부터 값 있는 분기만 남기되 순서 유지, 최근 12개
