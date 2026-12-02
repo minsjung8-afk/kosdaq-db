@@ -1044,8 +1044,8 @@ def _updates(con, index, days=14):
     return rows[0]["date"] if rows else None
 
 
-_SKIP_NM = re.compile(r"합계|소계|총계|^자산$|^부채$|^자본$|^유동자산$|^비유동자산$|^유동부채$|^비유동부채$|자본과부채|부채와자본|자본및부채|부채및자본|^총자산$|^총부채$|^총자본$")   # 2026-12-02 INVENI: '총자산'이 유동자산 세부로, '총부채'가 비유동부채 세부로 들어감
-_EQ_NM = re.compile(r"자본금|자본잉여금|이익잉여금|결손금|기타자본|자본조정|기타포괄손익누계|자기주식|주식발행초과금|비지배지분|지배기업|신종자본증권|자본구성요소|재평가잉여금|적립금|잉여금|총자본|지배주주|소유주지분|주주지분|지배지분|자본총계")   # 2026-12-02 INVENI: 재평가잉여금·기타법정적립금이 유동부채로 / IBK캐피탈: 지배주주지분이 부채총계 세부로 들어감   # 별도 재무제표에서 자본 항목이 비유동자산 뒤에 붙는 표 → 자산·부채 그룹에서 제외(2026-11-19)
+_SKIP_NM = re.compile(r"합계|소계|총계|^자산$|^부채$|^자본$|^유동자산$|^비유동자산$|^유동부채$|^비유동부채$|자본과부채|부채와자본|자본및부채|부채및자본|^총자산$|^총부채$|^총자본$|공정가치$|현재가치$|유동성대체|할인발행차금|할증발행차금|상환할증금|전환권조정|신주인수권조정|사채발행비")   # 2026-12-03 전수점검: 사외적립자산의공정가치·확정급여채무의현재가치·…의유동성대체부분·전환사채할인발행차금은 주석 수준 구성요소 → 세부 표에서 제외   # 2026-12-02 INVENI: '총자산'이 유동자산 세부로, '총부채'가 비유동부채 세부로 들어감
+_EQ_NM = re.compile(r"자본금|자본잉여금|이익잉여금|결손금|기타자본|자본조정|기타포괄손익누계|자기주식|주식발행초과금|비지배지분|지배기업|신종자본증권|자본구성요소|재평가잉여금|적립금|잉여금|총자본|지배주주|소유주지분|주주지분|지배지분|자본총계|불입자본|납입자본|전환권대가|신주인수권대가")   # 2026-12-03 전수점검: 기타불입자본이 비유동자산 묶음 계정으로, 전환권대가가 유동자산으로 들어가던 27사·8사   # 2026-12-02 INVENI: 재평가잉여금·기타법정적립금이 유동부채로 / IBK캐피탈: 지배주주지분이 부채총계 세부로 들어감   # 별도 재무제표에서 자본 항목이 비유동자산 뒤에 붙는 표 → 자산·부채 그룹에서 제외(2026-11-19)
 
 
 _IBK_SYN = [{"순확정급여부채", "확정급여부채", "퇴직급여충당부채", "퇴직급여채무", "확정급여채무", "순확정급여채무"},
@@ -1092,7 +1092,7 @@ def _ibk_fin(con, cc, kpi):
                 # 2026-12-02 INVENI(015360): 순번이 표시 순서와 달라 현금·유동매출채권이 비유동자산에, 유동성사채·단기사채가 비유동부채에 들어감 → 계정명 접두로 유동/비유동 교정
                 nm = x["nm"]
                 if not nocur:
-                    if re.match(r"^(유동|단기|당기|현금및현금성|현금)", nm) or re.search(r"유동성(장기|사채|리스)", nm):
+                    if re.match(r"^(유동|단기|당기법인세|현금및현금성|현금)", nm) or re.search(r"유동성(장기|사채|리스)", nm):   # 2026-12-03 전수점검: '당기' 접두가 당기손익-공정가치측정금융자산(비유동)까지 유동으로 밀어 넣음 → 당기법인세로 한정
                         k = "ca" if k in ("ca", "nca") else "cl"
                     elif re.match(r"^(비유동|장기)", nm) or re.search(r"(종속|관계|공동)기업|투자부동산|^유형자산|^무형자산|영업권|사용권자산|이연법인세", nm):
                         k = "nca" if k in ("ca", "nca") else "ncl"
@@ -1154,25 +1154,33 @@ def _ibk_fin(con, cc, kpi):
                         break
             return None
         # 2026-12-02 사용자(에이치에스효성): 상품(재고자산 하위)·건설중인자산(유형자산 하위)·당좌자산(유동자산 소계)이 같은 단계로 보여 합산 착시 → 하위계정은 lv 2(한 단 더 들여쓰기), 소계는 note
-        _CHILD = {"재고자산": r"^(상품|제품|반제품|재공품|원재료|부재료|저장품|미착품|미착상품|용지|완성건물|미완성)",
-                  "유형자산": r"^(토지|건물|구축물|기계장치|차량운반구|공구와기구|공구|기구|비품|건설중인자산|선박|항공기|시설장치|임차자산개량|기타의유형자산)",
+        _CHILD = {"재고자산": r"^(상품|제품|반제품|재공품|원재료|부재료|저장품|미착품|미착상품|용지|완성건물|미완성|건설용지|완성주택|미완성공사|완성공사|분양용지|건설중인주택)",
+                  "유형자산": r"^(토지|건물|구축물|기계장치|차량운반구|공구와기구|공구|기구|비품|건설중인자산|선박|항공기|시설장치|임차자산개량|기타의유형자산|기타유형자산|코스|금형|공기구|리스임대주택|임대주택|골프장|설비|장치|집기|사용권자산을제외한)",   # 2026-12-03 전수점검: 골프장 '코스' 34사, 금형·공기구비품·리스임대주택
                   "무형자산": r"^(영업권|산업재산권|개발비|소프트웨어|회원권|라이선스|고객관계|기타의무형자산)",
                   "매출채권": r"^(받을어음|외상매출금)", "매입채무": r"^(지급어음|외상매입금)",
                   "차입금": r"^(단기차입금|장기차입금|유동성장기차입금|사채|유동성사채)",
-                  }
+                  "차입부채": r"(차입금|사채)", "예수부채": r"(예수금|예금|적금|부금)",   # 2026-12-03 전수점검: 은행·저축은행 자산·부채 표
+                  "및기타": r"(매입채무|미지급|선수|초과청구|리스부채|예수|미수|선급|대여|보증금|매출채권)"}   # 매입채무및기타유동채무 ⊃ 단기미지급금·단기선수금·초과청구공사, 매출채권및기타채권 ⊃ 매출채권·미수수익
         # 2026-12-02 사용자(에이치에스효성 2차): 미수금은 당좌자산(소계) 안, 임차보증금은 기타비유동자산 안인데 같은 단에 놓여 합이 그룹 합계를 넘음.
         #   이 묶음 계정들은 회사마다 포함 범위가 달라(에코프로는 이연법인세자산이 기타비유동자산 밖의 독립 행) 이름만으로 단정하지 않고,
         #   1단 합이 그룹 합계를 넘을 때만(아래 폴백) 우선 후보로 쓴다.
-        _SOFT = {"당좌자산": r"^(현금|단기금융|단기투자|매출채권|미수금|미수수익|선급|단기대여|당기손익|기타유동금융|유동금융|기타당좌)",
+        _SOFT = {"당좌자산": r"(^현금|^단기금융|^단기투자|매출채권|미수금|미수수익|^선급|단기대여|^당기손익|^당기법인세|기타유동금융|^유동금융|기타당좌|단기매매|부가세대급금|^주임종)",
                  "기타비유동자산": r"(보증금|장기대여|장기미수|장기선급)", "투자자산": r"(보증금|장기대여|장기금융|장기투자|매도가능|상각후원가|지분법)",
                  "기타유동자산": r"(선급|미수수익|단기대여)", "기타비유동부채": r"(장기선수|장기미지급|충당부채)", "기타유동부채": r"(선수금|미지급|예수금|충당부채)"}
         _SUBTOT = {"당좌자산": "유동자산 소계(재고 제외)", "투자자산": "비유동자산 소계", "기타비유동자산": None}
         _CONTAINER = re.compile(r"^(기타|당좌|투자자산)")
+        _NOT_IN = {"당좌자산": r"재고|상품|제품|용지|유형|무형|기계|건물|토지|투자부동산|사용권|영업권|종속|관계|투자자산|주택",   # 당좌자산(=유동자산−재고)에 재고·유형이 들어갈 수 없음
+                   "투자자산": r"유형|무형|기계|건물|토지|사용권|재고|영업권|비품|차량|코스|기타비유동자산", "기타": r"유형자산$|무형자산$|^투자자산$|^당좌자산$"}
         def _lv(g, nm):
             names = set(pick.get(g, []))
             for parent, rx in _CHILD.items():
-                if re.match(rx, nm) and any(parent in o and o != nm for o in names):
-                    return 2, parent
+                if parent == "및기타":
+                    if re.search(rx, nm) and "및기타" not in nm:
+                        P = [o for o in names if "및기타" in o and o != nm and (re.search(r"(매입채무|미지급|선수|초과청구|리스부채|예수)", nm) and "채무" in o or re.search(r"(미수|매출채권|선급|대여|보증금)", nm) and "채권" in o)]
+                        if P: return 2, P[0]
+                    continue
+                if (re.match(rx, nm) if parent not in ("차입부채", "예수부채") else re.search(rx, nm)) and any(parent in o and o != nm for o in names):
+                    return 2, next(o for o in names if parent in o and o != nm)
             return 1, None
         groups = {}
         for g in ("ca", "nca", "cl", "ncl") + (("ta", "tl") if nocur else ()):
@@ -1202,16 +1210,25 @@ def _ibk_fin(con, cc, kpi):
                             P = [y for y in l1 if y is not x and parent in y["nm"] and y["v"][li] >= x["v"][li]]
                             if P: pair = (x, P[0]); break
                     if pair: break
-                if not pair:   # ② 가장 작은 항목을, 모든 기간에서 그보다 큰 묶음 계정(기타·당좌·투자자산 우선) 아래로
-                    child = min(l1, key=lambda x: x["v"][li])
-                    cands = [x for x in l1 if x is not child and x["v"][li] >= child["v"][li]
-                             and all((a is None or b is None or a >= b) for a, b in zip(x["v"], child["v"]))]
-                    cands.sort(key=lambda x: (0 if _CONTAINER.match(x["nm"]) else 1, x["v"][li]))
-                    if not cands or not _CONTAINER.match(cands[0]["nm"]): break   # 묶음 계정이 없으면 추정하지 않고 그대로 둔다
-                    pair = (child, cands[0])
+                if not pair:   # ② 가장 작은 항목을, 모든 기간에서 그보다 큰 묶음 계정(기타·당좌·투자자산 우선) 아래로 — 단 그 묶음에 들어갈 수 없는 계정(재고→당좌 등)·묶음끼리는 금지
+                    def _ok(child, pnt):
+                        if _CONTAINER.match(child["nm"]) and _CONTAINER.match(pnt["nm"]): return False
+                        for key, rx in _NOT_IN.items():
+                            if key in pnt["nm"] and re.search(rx, child["nm"]): return False
+                        return True
+                    l1s = sorted(l1, key=lambda x: x["v"][li])
+                    for child in l1s:
+                        cands = [x for x in l1 if x is not child and x["v"][li] >= child["v"][li] and _CONTAINER.match(x["nm"]) and _ok(child, x)
+                                 and all((a is None or b is None or a >= b) for a, b in zip(x["v"], child["v"]))]
+                        if cands:
+                            cands.sort(key=lambda x: x["v"][li]); pair = (child, cands[0]); break
+                    if not pair: break   # 묶음 계정이 없으면 추정하지 않고 그대로 둔다(아래 over 플래그로 경고)
                 c, pnt = pair
                 c["lv"] = 2; c["parent"] = pnt["nm"]; c["note"] = f"{pnt['nm']}에 포함된 것으로 표시 — 1단 항목 합이 그룹 합계를 넘어 하위로 내림(금액 불변)"
-            groups[g] = {"total": groups_tot, "items": its}
+            G = {"total": groups_tot, "items": its}
+            if tl and tl > 0 and _lv1sum() > tl * 1.005:   # 2026-12-03 전수점검: 규칙으로 못 푼 초과(766사) → 숨기지 말고 표에 경고
+                G["over"] = round(_lv1sum() / tl, 3)
+            groups[g] = G
         base = {k: [r.get(k) for r in rows] for k in ("total_assets", "total_liab", "equity", "capital", "borrowings", "cash", "revenue", "op_income", "ebitda", "int_exp", "int_src", "hybrid_dist", "hybrid_eq", "hybrid_src", "hybrid_note", "net_income", "cfo")}
         out[fs] = {"cols": cols, "groups": groups, "base": base, "nocur": nocur}   # nocur: 유동·비유동 구분 없는 표(금융사) → 자산·부채 주요 계정(ta/tl)
     return out or None
