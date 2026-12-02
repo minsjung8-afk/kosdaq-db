@@ -414,7 +414,7 @@ def company_detail(con, c):
         "conv_bonds": [],
         "mezz_out": q(con, "SELECT * FROM mezz_outstanding WHERE corp_code=? ORDER BY kind, exprd_dd", cc),
         "mezz_chk": _safe(lambda: (q(con, "SELECT report_nm, at FROM mezz_checked WHERE corp_code=? AND report_nm LIKE ? ORDER BY rcept_no DESC LIMIT 1", cc, f"%#v{_mezz_ver()}") or [None])[0]),   # 2026-11-29 사용자('전환사채 잔액 없는 것도 봐야'): 현행 파서(v6 발행실적표·주석 폴백)로 점검한 것만 '점검 완료' — 구버전(#v5)은 2026 양식에서 표가 없어 헛점검이므로 '미점검'으로 둠
-        "mezz_events": _safe(lambda: q(con, "SELECT rcept_no, rcept_dt, kind, round, amount, shares, price, report_nm FROM mezz_event WHERE corp_code=? ORDER BY rcept_dt DESC LIMIT 30", cc)),
+        "mezz_events": _safe(lambda: q(con, "SELECT rcept_no, rcept_dt, kind, round, amount, shares, price, remaining, report_nm FROM mezz_event WHERE corp_code=? ORDER BY rcept_dt DESC LIMIT 30", cc)),
         "mezz_issue": _eb_target(con, c, q(con, "SELECT * FROM mezz_issue WHERE corp_code=? ORDER BY COALESCE(bddd, pymd, rcept_no) DESC", cc)),
         "news": q(con, "SELECT dt, title, source, url FROM news WHERE corp_code=? ORDER BY dt DESC LIMIT 60", cc),
         "peers": _peers(con, c, ps[0] if ps else None),
