@@ -264,6 +264,26 @@ def _is_own(label, own):
     return any(ln == n or ln in n or n in ln for n in own.get("names", ()) if n and len(n) >= 2)
 
 
+_CO_NAMES = None
+_ISSUER_STOP = r"무기명식|기명식|무이권부|이권부|무보증|보증|사모|공모|전환사채|신주인수권|교환사채|해외|영구|후순위|분리형|비분리형|\("
+
+
+def _embedded_issuer(name, own):
+    """'제5회 에코프로비엠무기명식 이권부무보증 사모 전환사채' → '에코프로비엠'. 보고 회사 이름과 정규화 후 정확히 같으면(또는 비어 있으면) None.
+    _is_own의 부분일치('에코프로' ⊂ '에코프로비엠')는 종속회사를 못 걸러내므로 여기서는 완전일치만 자기 발행으로 본다."""
+    nm0 = re.sub(r"\(주\)|㈜|주식회사|\(株\)", " ", name or "")
+    m = re.match(r"^\s*제?\s*\d+\s*회\s*(.*?)\s*(?:" + _ISSUER_STOP + ")", nm0)
+    cand = (m.group(1) if m else "").strip(" ·,-")
+    if not cand or len(cand) < 2 or re.fullmatch(r"[\d\s.%-]+", cand):
+        return None
+    cn = _norm_co(cand)
+    if own and any(cn == n for n in own.get("names", ()) if n):
+        return None
+    if own and own.get("first") and cn == own["first"]:
+        return None
+    return cand[:40]
+
+
 def _parse_tables(seg, out, lead_extra="", own=None, pre=""):
     """세그먼트 안의 표들을 훑어 미상환 CB/BW/EB 행을 out에 추가. 반환: 추가 행 수
     v4: 머리글(COLSPAN 2단 포함)로 열을 식별해 값을 읽고(회차·비고 열의 숫자·날짜 오인 방지), 열 식별 실패 시 위치 기반 폴백."""
@@ -345,6 +365,8 @@ def _parse_tables(seg, out, lead_extra="", own=None, pre=""):
                     row = None
             if row and _PREF_RE.search(row["name"]) and "사채" not in row["name"]:   # 2026-11-29 실리콘투 '제21회 기명식 사모 상환전환주식(RCS)' 3,000억이 CB로 잡힘 → 주식(종류주식)은 사채 잔액이 아님
                 row["kind"] = "종류주식"
+            if row:                                                   # 2026-12-02 에코프로: 연결 표의 '제5회 에코프로비엠무기명식 … 전환사채' — 회차 뒤에 끼인 회사명이 보고 회사와 다르면 종속회사 발행분
+                row["issuer"] = _embedded_issuer(row["name"], own)
             if row and not any(r["kind"] == row["kind"] and r["name"] == row["name"] and r["isu_dd"] == row["isu_dd"] for r in out):
                 out.append(row)
     return len(out) - n0
@@ -698,8 +720,24 @@ def fetch_outstanding(con, corp_code):
     nmr = con.execute("SELECT corp_name, corp_name_full FROM company WHERE corp_code=?", (corp_code,)).fetchone()
     names = [x for x in (nmr or []) if x]
     rows = extract_outstanding(xml, names=names)
+    global _CO_NAMES
+    if _CO_NAMES is None:                                  # 회차명에 끼인 회사명 검증용(DB의 회사명과 맞을 때만 종속회사 발행으로 확정)
+        _CO_NAMES = {_norm_co(r[0]) for r in con.execute("SELECT corp_name FROM company") if r[0]} | {_norm_co(r[0]) for r in con.execute("SELECT corp_name_full FROM company") if r[0]}
+    for r in rows:
+        iss_nm = r.get("issuer")
+        if iss_nm and _norm_co(iss_nm) not in _CO_NAMES and not re.search(r"(비엠|머티|에너지|홀딩스|케미칼|건설|산업|전자|제약|바이오|테크|솔루션|시스템|파트너스|캐피탈|투자|개발|물산|중공업)$", iss_nm):
+            r["issuer"] = None                             # DB에 없는 낱말(예: '국내')은 회사명으로 보지 않음
     src = nm
     issues, events = _issues_events(con, corp_code)
+    if rows and issues:                                    # 2026-12-02 HLB생명과학: 미상환 CB 표만 있고 EB 표가 없어 EB 15·16회가 '미확인'으로 남음 → 표에 없는 종류만 발행실적표(상환여부)로 보강
+        have_kinds = {r["kind"] for r in rows}
+        miss_iss = [i for i in issues if i["kind"] in ("CB", "BW", "EB") and i["kind"] not in have_kinds]
+        if miss_iss:
+            rd = f"{rcept[:4]}-{rcept[4:6]}-{rcept[6:8]}"
+            extra = outstanding_from_issue_table(xml, miss_iss, own={"names": [_norm_co(n) for n in names], "first": None}, events=events, rcept_dt=rd)
+            if extra:
+                rows.extend(extra)
+                src = f"{nm} ※{'·'.join(sorted({r['kind'] for r in extra}))}는 발행실적표 상환여부 기준"
     if not rows:                                           # v6: 2026 양식(미상환 CB 표 없음) → 발행실적 표 상환여부 + 발행결정 공시로 복원
         if issues:
             rd = f"{rcept[:4]}-{rcept[4:6]}-{rcept[6:8]}"
@@ -778,9 +816,9 @@ def fetch_outstanding(con, corp_code):
     con.execute("DELETE FROM mezz_outstanding WHERE corp_code=?", (corp_code,))
     for r in rows:
         con.execute("""INSERT INTO mezz_outstanding (corp_code, rcept_no, report_nm, kind, name, isu_dd, exprd_dd, face_amt, cv_rt, cv_prc,
-                       remndr_amt, remndr_stock, period, fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       remndr_amt, remndr_stock, period, fetched_at, issuer) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (corp_code, rcept, src, r["kind"], r["name"], r["isu_dd"], r["exprd_dd"], r["face_amt"], r["cv_rt"], r["cv_prc"],
-                     r["remndr_amt"], r["remndr_stock"], r["period"], now()))
+                     r["remndr_amt"], r["remndr_stock"], r["period"], now(), r.get("issuer")))
     con.execute("INSERT OR REPLACE INTO mezz_checked VALUES (?,?,?,?)", (corp_code, rcept, f"{nm}#v{PARSER_VER}", now()))
     con.commit()
     return len(rows)
