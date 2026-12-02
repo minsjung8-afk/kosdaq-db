@@ -671,9 +671,10 @@ def main():
                 print(f"[정기반영]   log {r[3]} {r[0]} {r[1]} {str(r[2])[:120]}", flush=True)
             q = con.execute("SELECT bsns_year, reprt_code FROM periodic_new WHERE corp_code=? AND status IN ('대기','포기') ORDER BY rcept_dt DESC LIMIT 1", (cc,)).fetchone()
             if q:   # 미반영 건은 재무 API를 직접 1회 호출해 응답 상태를 그대로 찍는다(013=자료 없음 등) — 회사당 2콜
+                from common import dart_get as _dg   # 2026-12-02: 같은 함수 뒤쪽의 'import common' 때문에 common이 지역변수로 잡혀 UnboundLocalError
                 for fs in ("CFS", "OFS"):
                     try:
-                        js = common.dart_get("fnlttSinglAcntAll", corp_code=cc, bsns_year=q[0], reprt_code=q[1], fs_div=fs)
+                        js = _dg("fnlttSinglAcntAll", corp_code=cc, bsns_year=q[0], reprt_code=q[1], fs_div=fs)
                         print(f"[정기반영]   API {q[0]}/{q[1]}/{fs} status={js.get('status')} msg={js.get('message')} rows={len(js.get('list', []))}", flush=True)
                     except Exception as e:  # noqa
                         print(f"[정기반영]   API {q[0]}/{q[1]}/{fs} 예외 {str(e)[:120]}", flush=True)
