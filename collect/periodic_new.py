@@ -100,9 +100,23 @@ def process(con=None, limit=None, days=None, light=False, workers=4):
         print(f"[periodic] 목록 조회 실패: {e}", flush=True)
     # 2026-11-17: 첫 실행(14일 소급)에서 7일 넘은 공시 9건이 한 번도 시도되지 않고 바로 '포기'됨(에이치엔에스하이텍 등) — 포기는 3회 이상 시도한 것만, 잘못 포기된 건은 되살림
     con.execute("UPDATE periodic_new SET status='대기' WHERE status='포기' AND COALESCE(tries,0)=0")
-    con.execute("UPDATE periodic_new SET status='포기' WHERE status='대기' AND rcept_dt < ? AND COALESCE(tries,0) >= 3", ((date.today() - timedelta(days=7)).strftime("%Y%m%d"),))
-    pend = con.execute("""SELECT corp_code, bsns_year, reprt_code, GROUP_CONCAT(rcept_no), MAX(report_nm) FROM periodic_new WHERE status='대기'
+    # 2026-12-02 사용자(DB캐피탈 2026.09 분기보고서): 접수 7일 뒤 포기 → 비상장 33사의 3분기 재무가 '포기'로 남음(재무 API 게시가 늦는 회사).
+    #   포기는 접수 60일 뒤로 늦추고, 7일이 지난 건은 주 1회(접수일 기준 7일 배수)만 재시도해 콜을 아낀다. 이미 포기된 60일 이내 건은 되살린다.
+    today = date.today()
+    con.execute("UPDATE periodic_new SET status='대기' WHERE status='포기' AND rcept_dt >= ?", ((today - timedelta(days=60)).strftime("%Y%m%d"),))
+    con.execute("UPDATE periodic_new SET status='포기' WHERE status='대기' AND rcept_dt < ? AND COALESCE(tries,0) >= 3", ((today - timedelta(days=60)).strftime("%Y%m%d"),))
+    pend = con.execute("""SELECT corp_code, bsns_year, reprt_code, GROUP_CONCAT(rcept_no), MAX(report_nm), MIN(rcept_dt) FROM periodic_new WHERE status='대기'
                           GROUP BY corp_code, bsns_year, reprt_code ORDER BY MIN(rcept_dt)""").fetchall()
+    def _due(rd):
+        try:
+            age = (today - date(int(rd[:4]), int(rd[4:6]), int(rd[6:8]))).days
+        except Exception:  # noqa
+            return True
+        return age <= 7 or age % 7 == 0
+    n_skip = sum(1 for r in pend if not _due(r[5]))
+    pend = [r[:5] for r in pend if _due(r[5])]
+    if n_skip:
+        print(f"[periodic] 7일 경과 건 {n_skip}건은 주 1회만 재시도(오늘 제외)", flush=True)
     if limit:
         pend = pend[:limit]
     from collections import Counter
