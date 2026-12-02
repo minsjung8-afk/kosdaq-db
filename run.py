@@ -669,6 +669,14 @@ def main():
                 print(f"[정기반영]   kpi {r[0]}/{r[1]}/{r[2]} 매출={r[3]} 총자산={r[4]}", flush=True)
             for r in con.execute("SELECT job, status, msg, at FROM fetch_log WHERE corp_code=? AND job LIKE 'periodic%' ORDER BY at DESC LIMIT 5", (cc,)):
                 print(f"[정기반영]   log {r[3]} {r[0]} {r[1]} {str(r[2])[:120]}", flush=True)
+            q = con.execute("SELECT bsns_year, reprt_code FROM periodic_new WHERE corp_code=? AND status IN ('대기','포기') ORDER BY rcept_dt DESC LIMIT 1", (cc,)).fetchone()
+            if q:   # 미반영 건은 재무 API를 직접 1회 호출해 응답 상태를 그대로 찍는다(013=자료 없음 등) — 회사당 2콜
+                for fs in ("CFS", "OFS"):
+                    try:
+                        js = common.dart_get("fnlttSinglAcntAll", corp_code=cc, bsns_year=q[0], reprt_code=q[1], fs_div=fs)
+                        print(f"[정기반영]   API {q[0]}/{q[1]}/{fs} status={js.get('status')} msg={js.get('message')} rows={len(js.get('list', []))}", flush=True)
+                    except Exception as e:  # noqa
+                        print(f"[정기반영]   API {q[0]}/{q[1]}/{fs} 예외 {str(e)[:120]}", flush=True)
         st = con.execute("SELECT status, COUNT(*) FROM periodic_new GROUP BY status").fetchall()
         print(f"[정기반영] 큐 전체 상태: {dict(st)}", flush=True)
         for r in con.execute("SELECT p.corp_code, c.corp_name, p.report_nm, p.rcept_dt, p.tries FROM periodic_new p JOIN company c USING(corp_code) WHERE p.status='포기' ORDER BY p.rcept_dt DESC LIMIT 25"):
