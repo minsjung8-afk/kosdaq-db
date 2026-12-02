@@ -52,7 +52,7 @@ def _amt(text, *labels):
 def parse_mezz_event(xml_text, kind):
     t = re.sub(r"\s+", " ", _strip(xml_text))
     rnd = None
-    m = re.search(r"제\s*(\d+)\s*회", t) or re.search(r"(\d{1,3})\s*회\s*차", t)   # '교환사채(해외교환사채) 24 회차'(만기전 취득 공시)
+    m = re.search(r"제\s*(\d+)\s*회", t) or re.search(r"(\d{1,3})[\s|]*회[\s|]*차", t)   # 만기전 취득 공시는 회차가 표 칸으로 나뉨: '교환사채(해외교환사채) | 24 | 회차'(_strip이 </TD>를 ' | '로 바꿈) — 2026-12-02 에코프로 EB 24회 회차 None 원인
     if m:
         rnd = int(m.group(1))
     out = {"round": rnd, "amount": None, "price": None, "shares": None, "dt": None, "remaining": None}
@@ -96,6 +96,23 @@ def run(days=None, bgn=None, end=None):
     if bad:
         con.commit()
         print(f"[delta] 리픽싱 가격 오인 {len(bad)}건 재파싱", flush=True)
+    # 2026-12-02: 회차가 표 칸으로 나뉘어 round=NULL로 남은 이벤트(에코프로 EB 24회 취득) 재파싱 — 1년치, 건당 1콜
+    norn = con.execute("SELECT rcept_no, kind FROM mezz_event WHERE round IS NULL AND kind IN ('취득','전환','행사','교환','상환','리픽싱') AND rcept_dt >= ?",
+                       ((date.today() - timedelta(days=365)).strftime("%Y%m%d"),)).fetchall()
+    n_fix = 0
+    for rn, kd in norn[:60]:
+        try:
+            ev = parse_mezz_event(fetch_document_xml(rn), kd)
+        except Exception as e:  # noqa
+            if "한도" in str(e):
+                break
+            continue
+        if ev["round"] is not None:
+            con.execute("UPDATE mezz_event SET round=?, amount=COALESCE(amount,?), remaining=COALESCE(remaining,?) WHERE rcept_no=?", (ev["round"], ev["amount"], ev.get("remaining"), rn))
+            n_fix += 1
+    if norn:
+        con.commit()
+        print(f"[delta] 회차 미확인 이벤트 {len(norn)}건 재파싱 → {n_fix}건 회차 확정", flush=True)
     if not bgn:
         last = con.execute("SELECT MAX(msg) FROM fetch_log WHERE job='delta' AND status='ok'").fetchone()[0]
         if last and not days:
