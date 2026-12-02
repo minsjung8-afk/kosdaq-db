@@ -1159,9 +1159,13 @@ def _ibk_fin(con, cc, kpi):
                   "무형자산": r"^(영업권|산업재산권|개발비|소프트웨어|회원권|라이선스|고객관계|기타의무형자산)",
                   "매출채권": r"^(받을어음|외상매출금)", "매입채무": r"^(지급어음|외상매입금)",
                   "차입금": r"^(단기차입금|장기차입금|유동성장기차입금|사채|유동성사채)",
-                  # 2026-12-02 사용자(에이치에스효성 2차): 미수금은 당좌자산(소계) 안, 임차보증금은 기타비유동자산 안인데 같은 단에 놓여 합이 그룹 합계를 넘음
-                  "당좌자산": r"^(현금|단기금융|단기투자|매출채권|미수금|미수수익|선급|단기대여|당기손익|기타유동금융|유동금융|기타당좌)",
-                  "기타비유동자산": r"(보증금|장기대여|장기미수|장기선급|이연법인세)", "투자자산": r"(보증금|장기대여|장기금융|장기투자|매도가능|상각후원가|지분법)"}
+                  }
+        # 2026-12-02 사용자(에이치에스효성 2차): 미수금은 당좌자산(소계) 안, 임차보증금은 기타비유동자산 안인데 같은 단에 놓여 합이 그룹 합계를 넘음.
+        #   이 묶음 계정들은 회사마다 포함 범위가 달라(에코프로는 이연법인세자산이 기타비유동자산 밖의 독립 행) 이름만으로 단정하지 않고,
+        #   1단 합이 그룹 합계를 넘을 때만(아래 폴백) 우선 후보로 쓴다.
+        _SOFT = {"당좌자산": r"^(현금|단기금융|단기투자|매출채권|미수금|미수수익|선급|단기대여|당기손익|기타유동금융|유동금융|기타당좌)",
+                 "기타비유동자산": r"(보증금|장기대여|장기미수|장기선급)", "투자자산": r"(보증금|장기대여|장기금융|장기투자|매도가능|상각후원가|지분법)",
+                 "기타유동자산": r"(선급|미수수익|단기대여)", "기타비유동부채": r"(장기선수|장기미지급|충당부채)", "기타유동부채": r"(선수금|미지급|예수금|충당부채)"}
         _SUBTOT = {"당좌자산": "유동자산 소계(재고 제외)", "투자자산": "비유동자산 소계", "기타비유동자산": None}
         _CONTAINER = re.compile(r"^(기타|당좌|투자자산)")
         def _lv(g, nm):
@@ -1181,22 +1185,32 @@ def _ibk_fin(con, cc, kpi):
                 its.append(it)
             # 2026-12-02: 이름 규칙이 못 잡은 포함 관계 — 마지막 기간 기준 1단 항목 합이 그룹 합계를 넘으면, 작은 항목부터 더 큰 1단 항목(기타·당좌·투자자산 같은 묶음 계정 우선) 아래로 내린다.
             #   값은 바꾸지 않고 들여쓰기·표시만 바꾸며 note에 근거를 남긴다. 합이 맞아떨어지거나 후보가 없으면 중단.
-            T = groups_tot = [p["tot"].get(g) for p in per]
+            groups_tot = [p["tot"].get(g) for p in per]
             li = len(per) - 1
-            def _lv1sum():
-                return sum(abs(x["v"][li] or 0) for x in its if x.get("lv", 1) == 1 and x["v"][li] is not None)
-            tl = T[li] if li >= 0 else None
+            tl = groups_tot[li] if li >= 0 else None
+            def _lv1sum():   # 부호 그대로 합산(퇴직연금운용자산 같은 차감 계정이 있어 절대값 합은 쓰면 안 됨 — 에이치에스효성 비유동부채에서 오판)
+                return sum((x["v"][li] or 0) for x in its if x.get("lv", 1) == 1 and x["v"][li] is not None)
             guard = 0
-            while tl and _lv1sum() > abs(tl) * 1.005 and guard < 4:
+            while tl and tl > 0 and _lv1sum() > tl * 1.005 and guard < 4:
                 guard += 1
-                l1 = [x for x in its if x.get("lv", 1) == 1 and x["v"][li] is not None]
+                l1 = [x for x in its if x.get("lv", 1) == 1 and x["v"][li] is not None and x["v"][li] > 0]
                 if len(l1) < 2: break
-                child = min(l1, key=lambda x: abs(x["v"][li]))
-                cands = [x for x in l1 if x is not child and abs(x["v"][li]) >= abs(child["v"][li])
-                         and all((a is None or b is None or abs(a) >= abs(b)) for a, b in zip(x["v"], child["v"]))]
-                if not cands: break
-                cands.sort(key=lambda x: (0 if _CONTAINER.match(x["nm"]) else 1, abs(x["v"][li])))
-                child["lv"] = 2; child["parent"] = cands[0]["nm"]; child["note"] = f"{cands[0]['nm']}에 포함(1단 합이 그룹 합계 초과 → 하위로 표시)"
+                pair = None
+                for x in l1:   # ① 이름 규칙(묶음 계정 + 그 안에 흔히 드는 계정)이 맞는 쌍
+                    for parent, rx in _SOFT.items():
+                        if re.search(rx, x["nm"]):
+                            P = [y for y in l1 if y is not x and parent in y["nm"] and y["v"][li] >= x["v"][li]]
+                            if P: pair = (x, P[0]); break
+                    if pair: break
+                if not pair:   # ② 가장 작은 항목을, 모든 기간에서 그보다 큰 묶음 계정(기타·당좌·투자자산 우선) 아래로
+                    child = min(l1, key=lambda x: x["v"][li])
+                    cands = [x for x in l1 if x is not child and x["v"][li] >= child["v"][li]
+                             and all((a is None or b is None or a >= b) for a, b in zip(x["v"], child["v"]))]
+                    cands.sort(key=lambda x: (0 if _CONTAINER.match(x["nm"]) else 1, x["v"][li]))
+                    if not cands or not _CONTAINER.match(cands[0]["nm"]): break   # 묶음 계정이 없으면 추정하지 않고 그대로 둔다
+                    pair = (child, cands[0])
+                c, pnt = pair
+                c["lv"] = 2; c["parent"] = pnt["nm"]; c["note"] = f"{pnt['nm']}에 포함된 것으로 표시 — 1단 항목 합이 그룹 합계를 넘어 하위로 내림(금액 불변)"
             groups[g] = {"total": groups_tot, "items": its}
         base = {k: [r.get(k) for r in rows] for k in ("total_assets", "total_liab", "equity", "capital", "borrowings", "cash", "revenue", "op_income", "ebitda", "int_exp", "int_src", "hybrid_dist", "hybrid_eq", "hybrid_src", "hybrid_note", "net_income", "cfo")}
         out[fs] = {"cols": cols, "groups": groups, "base": base, "nocur": nocur}   # nocur: 유동·비유동 구분 없는 표(금융사) → 자산·부채 주요 계정(ta/tl)
