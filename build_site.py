@@ -1039,8 +1039,8 @@ def _updates(con, index, days=14):
     return rows[0]["date"] if rows else None
 
 
-_SKIP_NM = re.compile(r"합계|소계|총계|^자산$|^부채$|^자본$|^유동자산$|^비유동자산$|^유동부채$|^비유동부채$|자본과부채|부채와자본|자본및부채|부채및자본")
-_EQ_NM = re.compile(r"자본금|자본잉여금|이익잉여금|결손금|기타자본|자본조정|기타포괄손익누계|자기주식|주식발행초과금|비지배지분|지배기업|신종자본증권|자본구성요소")   # 별도 재무제표에서 자본 항목이 비유동자산 뒤에 붙는 표 → 자산·부채 그룹에서 제외(2026-11-19)
+_SKIP_NM = re.compile(r"합계|소계|총계|^자산$|^부채$|^자본$|^유동자산$|^비유동자산$|^유동부채$|^비유동부채$|자본과부채|부채와자본|자본및부채|부채및자본|^총자산$|^총부채$|^총자본$")   # 2026-12-02 INVENI: '총자산'이 유동자산 세부로, '총부채'가 비유동부채 세부로 들어감
+_EQ_NM = re.compile(r"자본금|자본잉여금|이익잉여금|결손금|기타자본|자본조정|기타포괄손익누계|자기주식|주식발행초과금|비지배지분|지배기업|신종자본증권|자본구성요소|재평가잉여금|적립금|잉여금|총자본|지배주주|소유주지분|주주지분|지배지분|자본총계")   # 2026-12-02 INVENI: 재평가잉여금·기타법정적립금이 유동부채로 / IBK캐피탈: 지배주주지분이 부채총계 세부로 들어감   # 별도 재무제표에서 자본 항목이 비유동자산 뒤에 붙는 표 → 자산·부채 그룹에서 제외(2026-11-19)
 
 
 _IBK_SYN = [{"순확정급여부채", "확정급여부채", "퇴직급여충당부채", "퇴직급여채무", "확정급여채무", "순확정급여채무"},
@@ -1082,18 +1082,29 @@ def _ibk_fin(con, cc, kpi):
                 else:
                     nxt = [k for o, k in hdrs if o > oo]
                     k = nxt[0] if nxt else None
-                return k if k in allow else None
+                if k not in allow:
+                    return None
+                # 2026-12-02 INVENI(015360): 순번이 표시 순서와 달라 현금·유동매출채권이 비유동자산에, 유동성사채·단기사채가 비유동부채에 들어감 → 계정명 접두로 유동/비유동 교정
+                nm = x["nm"]
+                if not nocur:
+                    if re.match(r"^(유동|단기|당기|현금및현금성|현금)", nm) or re.search(r"유동성(장기|사채|리스)", nm):
+                        k = "ca" if k in ("ca", "nca") else "cl"
+                    elif re.match(r"^(비유동|장기)", nm) or re.search(r"(종속|관계|공동)기업|투자부동산|^유형자산|^무형자산|영업권|사용권자산|이연법인세", nm):
+                        k = "nca" if k in ("ca", "nca") else "ncl"
+                return k
             items, prev = {}, {}   # prev: 같은 보고서의 전기(frmtrm) 금액 — 연간 보고서면 전년말(2026-11-23: 전년 보고서와 계정명이 달라 N/A가 나던 것 보완)
+            tot = {"ca": r.get("cur_assets"), "nca": (r["total_assets"] - r["cur_assets"]) if r.get("total_assets") and r.get("cur_assets") else None,
+                   "cl": r.get("cur_liab"), "ncl": (r["total_liab"] - r["cur_liab"]) if r.get("total_liab") and r.get("cur_liab") else None,
+                   "ta": r.get("total_assets"), "tl": r.get("total_liab")}
             for x in bs:
                 g = grp(x)
+                if g and x["v"] is not None and tot.get(g) and abs(x["v"]) > abs(tot[g]) * 1.0001:   # 2026-12-02: 그룹 합계보다 큰 세부 계정은 잘못 들어온 소계/총계 → 제외
+                    continue
                 if g and x["v"] is not None:   # 2026-11-23: 0원 행도 보존(N/A가 아니라 '-'로 표시)
                     items.setdefault(g, {})
                     if x["nm"] not in items[g]:
                         items[g][x["nm"]] = x["v"]
                         if x.get("pv"): prev.setdefault(g, {})[x["nm"]] = x["pv"]
-            tot = {"ca": r.get("cur_assets"), "nca": (r["total_assets"] - r["cur_assets"]) if r.get("total_assets") and r.get("cur_assets") else None,
-                   "cl": r.get("cur_liab"), "ncl": (r["total_liab"] - r["cur_liab"]) if r.get("total_liab") and r.get("cur_liab") else None,
-                   "ta": r.get("total_assets"), "tl": r.get("total_liab")}
             per.append({"label": r.get("label"), "kind": r.get("kind"), "items": items, "prev": prev, "tot": tot, "nocur": nocur, "year": r.get("bsns_year")})
         if not per:
             continue
@@ -1137,7 +1148,29 @@ def _ibk_fin(con, cc, kpi):
                         if pv: return pv
                         break
             return None
-        groups = {g: {"total": [p["tot"].get(g) for p in per], "items": [{"nm": nm, "v": [_val(i, g, nm) for i in range(len(per))]} for nm in pick.get(g, [])]} for g in ("ca", "nca", "cl", "ncl") + (("ta", "tl") if nocur else ())}
+        # 2026-12-02 사용자(에이치에스효성): 상품(재고자산 하위)·건설중인자산(유형자산 하위)·당좌자산(유동자산 소계)이 같은 단계로 보여 합산 착시 → 하위계정은 lv 2(한 단 더 들여쓰기), 소계는 note
+        _CHILD = {"재고자산": r"^(상품|제품|반제품|재공품|원재료|부재료|저장품|미착품|미착상품|용지|완성건물|미완성)",
+                  "유형자산": r"^(토지|건물|구축물|기계장치|차량운반구|공구와기구|공구|기구|비품|건설중인자산|선박|항공기|시설장치|임차자산개량|기타의유형자산)",
+                  "무형자산": r"^(영업권|산업재산권|개발비|소프트웨어|회원권|라이선스|고객관계|기타의무형자산)",
+                  "매출채권": r"^(받을어음|외상매출금)", "매입채무": r"^(지급어음|외상매입금)",
+                  "차입금": r"^(단기차입금|장기차입금|유동성장기차입금|사채|유동성사채)"}
+        _SUBTOT = {"당좌자산": "유동자산 소계(재고 제외)", "투자자산": "비유동자산 소계", "기타비유동자산": None}
+        def _lv(g, nm):
+            names = set(pick.get(g, []))
+            for parent, rx in _CHILD.items():
+                if re.match(rx, nm) and any(parent in o and o != nm for o in names):
+                    return 2, parent
+            return 1, None
+        groups = {}
+        for g in ("ca", "nca", "cl", "ncl") + (("ta", "tl") if nocur else ()):
+            its = []
+            for nm in pick.get(g, []):
+                lv, parent = _lv(g, nm)
+                it = {"nm": nm, "v": [_val(i, g, nm) for i in range(len(per))]}
+                if lv == 2: it["lv"] = 2; it["parent"] = parent
+                if nm in _SUBTOT and _SUBTOT[nm]: it["note"] = _SUBTOT[nm]
+                its.append(it)
+            groups[g] = {"total": [p["tot"].get(g) for p in per], "items": its}
         base = {k: [r.get(k) for r in rows] for k in ("total_assets", "total_liab", "equity", "capital", "borrowings", "cash", "revenue", "op_income", "ebitda", "int_exp", "int_src", "hybrid_dist", "hybrid_eq", "hybrid_src", "hybrid_note", "net_income", "cfo")}
         out[fs] = {"cols": cols, "groups": groups, "base": base, "nocur": nocur}   # nocur: 유동·비유동 구분 없는 표(금융사) → 자산·부채 주요 계정(ta/tl)
     return out or None
@@ -1264,7 +1297,17 @@ def _listing_risk(c, kpi, prices, ps, audit, review, events, own_eq=None):
         m = ps["mcap"]; need = mc["min"]
         n = streak(lambda r: sh and r["close"] * sh < need) if sh else 0
         j = "red" if (m < need and n >= R.get("mcap_watch_days", 20)) else "amber" if (m < need or m < need * 1.2) else "ok"
-        add("mcap", "시가총액", f"{m/1e8:,.0f}억", j, f"기준 {need/1e8:,.0f}억" + (f" · 미달 {n}거래일 연속(지정 {R.get('mcap_days',30)}일)" if m < need else "") + (f" · {mc_n['from'][:4]}년부터 {mc_n['min']/1e8:,.0f}억" if mc_n else ""))
+        # 2026-12-02 거래소 개정 예고(27.1.1 시행 예정): 시총 미달이어도 최근 사업연도 법인세차감전이익이 코스닥 10억·코스피 30억 이상이면 제외
+        pe = R.get("mcap_profit_exempt") or {}
+        pt = ((last_c or last) or {}).get("pretax")   # 법차손 판정과 같은 행(연결 우선)
+        pnote = ""
+        if pe and pt is not None:
+            on = str(pe.get("from", "")) <= today
+            if pt >= pe["pretax_min"]:
+                pnote = f" · 법인세차감전이익 {pt/1e8:,.0f}억 ≥ {pe['pretax_min']/1e8:,.0f}억 → {'시총 요건 제외' if on else pe['from'][:7].replace('-', '.') + '부터 시총 요건 제외(예고)'}"
+                if on and j != "ok":
+                    j = "ok"
+        add("mcap", "시가총액", f"{m/1e8:,.0f}억", j, f"기준 {need/1e8:,.0f}억" + (f" · 미달 {n}거래일 연속(지정 {R.get('mcap_days',30)}일)" if m < need else "") + (f" · {mc_n['from'][:4]}년부터 {mc_n['min']/1e8:,.0f}억" if mc_n else "") + pnote)
     if ps and ps.get("close") and pr:
         pc = ps["close"]; n = streak(lambda r: r["close"] < pr["min"])
         add("price", "주가", f"{pc:,.0f}원", "red" if (pc < pr["min"] and n >= R.get("mcap_watch_days", 20)) else "amber" if pc < pr["min"] * 1.2 else "ok",
@@ -1274,9 +1317,16 @@ def _listing_risk(c, kpi, prices, ps, audit, review, events, own_eq=None):
     rlast, rbasis = (last_c, "연결·지주회사") if (hold and cons and last_c) else (last, "별도" if kpi.get("OFS") else "연결")
     if rlast and rlast.get("revenue") is not None and rr:
         last_rev = rlast
-        rev = last_rev["revenue"]; exempt = any(x in st for x in R.get("revenue_exempt_sect", [])) or (ps and ps.get("mcap") and R.get("revenue_exempt_mcap") and ps["mcap"] >= R["revenue_exempt_mcap"])
-        j = "na" if exempt else "red" if rev < rr["min"] else "amber" if (rr_n and rev < rr_n["min"]) else "ok"
-        rnote = ("기술성장·시총 특례로 적용 제외" if exempt else f"기준 {rr['min']/1e8:,.0f}억" + (f" · {rr_n['from'][:4]}년 {rr_n['min']/1e8:,.0f}억" if rr_n else ""))
+        rev = last_rev["revenue"]
+        ex_sect = any(x in st for x in R.get("revenue_exempt_sect", []))
+        ex_mcap = bool(ps and ps.get("mcap") and R.get("revenue_exempt_mcap") and ps["mcap"] >= R["revenue_exempt_mcap"])
+        exempt = ex_sect or ex_mcap
+        # 2026-12-02 사용자(HB솔루션 616억이 '해당없음'): 매출이 기준을 넘으면 면제 여부와 무관하게 '정상'으로 두고, 면제는 기준 미달일 때만 '해당없음'(사유 명시)
+        j = "red" if rev < rr["min"] else "amber" if (rr_n and rev < rr_n["min"]) else "ok"
+        if exempt and j != "ok":
+            j = "na"
+        why = ("기술성장·이익미실현 특례(소속부)" if ex_sect else f"시가총액 {R['revenue_exempt_mcap']/1e8:,.0f}억 이상") if exempt else ""
+        rnote = f"기준 {rr['min']/1e8:,.0f}억" + (f" · {rr_n['from'][:4]}년 {rr_n['min']/1e8:,.0f}억" if rr_n else "") + (f" · {why}이라 매출액 요건 미적용" if exempt else "")
         if j == "red" and not hold and cons and last_c and re.search(r"홀딩스|지주", c.get("corp_name") or "") and (last_c.get("revenue") or 0) >= rr["min"]:
             j = "amber"; rnote += f" · 지주회사면 연결 매출액 기준(연결 {last_c['revenue']/1e8:,.0f}억) — 업종코드가 지주회사(64992)가 아니라 확인 필요"   # 신송홀딩스(46201)
         add("revenue", f"매출액({last_rev['bsns_year']} {rbasis})", f"{rev/1e8:,.0f}억", j, rnote)
