@@ -15,7 +15,8 @@ from common import connect, dart_get, log, now, to_num  # noqa: E402
 from business import EVENT_FLAGS, _strip, fetch_document_xml, fetch_major_reports  # noqa: E402
 
 MEZZ_KW = {"전환청구권행사": "전환", "신주인수권행사": "행사", "교환청구권행사": "교환", "조기상환청구권행사": "상환",
-           "사채조기상환": "상환", "전환가액의조정": "리픽싱", "행사가액의조정": "리픽싱", "교환가액의조정": "리픽싱"}
+           "사채조기상환": "상환", "전환가액의조정": "리픽싱", "행사가액의조정": "리픽싱", "교환가액의조정": "리픽싱",
+           "발행후만기전사채취득": "취득"}   # 2026-12-02 에코프로 EB 24회: 콜옵션 행사로 발행사가 만기 전 취득 → 취득 후 권면 잔액(remaining)까지 기록
 NUM = r"([0-9][0-9,]*)"
 _MZ_DEC_RE = re.compile(r"(전환사채|신주인수권부사채|교환사채)권?발행결정")
 
@@ -40,7 +41,7 @@ def _withdrawal_kind(nm, rcept_no):
 def _amt(text, *labels):
     """'권면총액 ... 1,000,000,000' 식 라벨 뒤 첫 숫자(원)"""
     for lb in labels:
-        m = re.search(lb + r"[^0-9]{0,40}" + NUM, text)
+        m = re.search(re.escape(lb) + r"[^0-9]{0,40}" + NUM, text)   # 라벨의 괄호가 정규식으로 읽히지 않게
         if m:
             v = to_num(m.group(1))
             if v:
@@ -51,10 +52,10 @@ def _amt(text, *labels):
 def parse_mezz_event(xml_text, kind):
     t = re.sub(r"\s+", " ", _strip(xml_text))
     rnd = None
-    m = re.search(r"제\s*(\d+)\s*회", t)
+    m = re.search(r"제\s*(\d+)\s*회", t) or re.search(r"(\d{1,3})\s*회\s*차", t)   # '교환사채(해외교환사채) 24 회차'(만기전 취득 공시)
     if m:
         rnd = int(m.group(1))
-    out = {"round": rnd, "amount": None, "price": None, "shares": None, "dt": None}
+    out = {"round": rnd, "amount": None, "price": None, "shares": None, "dt": None, "remaining": None}
     t = re.sub(r"제?\s*\d+\s*회\s*차?", " ", t)             # 2026-12-02 HLB생명과학 '조정 후 교환가액 (제16회차) …' → 회차 16이 가격으로 잡힘: 회차 토큰 제거 후 숫자 추출
     if kind in ("전환", "행사", "교환"):
         out["amount"] = _amt(t, "청구금액", "행사금액", "권면총액", "전환청구금액", "행사총액")
@@ -62,6 +63,10 @@ def parse_mezz_event(xml_text, kind):
         out["price"] = _amt(t, "전환가액", "행사가액", "교환가액")
     elif kind == "상환":
         out["amount"] = _amt(t, "상환금액", "조기상환금액", "권면총액")
+    elif kind == "취득":
+        out["amount"] = _amt(t, "취득한 사채의 권면(전자등록)총액", "취득한 사채의 권면총액", "권면(전자등록)총액", "취득금액")
+        rem = re.search(r"취득\s*후\s*사채의\s*권면\s*(?:\(전자등록\))?\s*잔액[^0-9]{0,30}" + NUM, t)
+        out["remaining"] = to_num(rem.group(1)) if rem else None
     elif kind == "리픽싱":
         out["price"] = _amt(t, "조정후", "조정 후", "변경후", "변경 후")
         if out["price"] is not None and out["price"] < 100:    # 100원 미만 '가격'은 비율·회차 등 오인
@@ -123,8 +128,8 @@ def run(days=None, bgn=None, end=None):
                 except Exception as e:  # noqa
                     log(con, cc, "delta_mezz", "fail", f"{r['rcept_no']} {e}")
                     ev = {"round": None, "amount": None, "price": None, "shares": None, "dt": None}
-                con.execute("INSERT OR REPLACE INTO mezz_event VALUES (?,?,?,?,?,?,?,?,?,?)",
-                            (cc, r["rcept_no"], r["rcept_dt"], kind, ev["round"], ev["amount"], ev["shares"], ev["price"], r["report_nm"], now()))
+                con.execute("INSERT OR REPLACE INTO mezz_event (corp_code, rcept_no, rcept_dt, kind, round, amount, shares, price, report_nm, fetched_at, remaining) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                            (cc, r["rcept_no"], r["rcept_dt"], kind, ev["round"], ev["amount"], ev["shares"], ev["price"], r["report_nm"], now(), ev.get("remaining")))
                 n_mezz += 1
             elif "대량보유상황보고서" in nm:
                 try:
@@ -186,8 +191,8 @@ def scan_withdrawals(con, corp_codes, days=1500):
                 ev = parse_mezz_event(fetch_document_xml(r["rcept_no"]), kind)
             except Exception:  # noqa
                 ev = {"round": None, "amount": None, "price": None, "shares": None, "dt": None}
-            con.execute("INSERT OR REPLACE INTO mezz_event VALUES (?,?,?,?,?,?,?,?,?,?)",
-                        (cc, r["rcept_no"], r["rcept_dt"], kind, ev["round"], ev["amount"], ev["shares"], ev["price"], r["report_nm"], now()))
+            con.execute("INSERT OR REPLACE INTO mezz_event (corp_code, rcept_no, rcept_dt, kind, round, amount, shares, price, report_nm, fetched_at, remaining) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        (cc, r["rcept_no"], r["rcept_dt"], kind, ev["round"], ev["amount"], ev["shares"], ev["price"], r["report_nm"], now(), ev.get("remaining")))
             n += 1
             print(f"[delta] 철회 {cc} {r['rcept_dt']} {r['report_nm'][:40]} 회차 {ev['round']}", flush=True)
         con.commit()
