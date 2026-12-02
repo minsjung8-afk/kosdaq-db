@@ -657,6 +657,22 @@ def main():
     if a.job == "da_backfill":                # 2026-10-29: 지난 연도·지난 분기 상각비 보강(EBITDA 공백) — 빈 행의 보고서 원문 1콜씩, DART만
         import notes_v2
         notes_v2.backfill(con, limit=a.limit, codes=set(ccs) if a.codes else None)
+    if a.job == "rawdump" and a.type == "정기반영":   # 2026-12-02 DB캐피탈 3분기 미반영 진단: 회사별 정기보고서 반영 큐 상태와 fin_raw 보유 기간
+        for cc, sc in pairs:
+            nm = con.execute("SELECT corp_name FROM company WHERE corp_code=?", (cc,)).fetchone()
+            print(f"[정기반영] {nm[0] if nm else cc}({cc}/{sc})", flush=True)
+            for r in con.execute("SELECT rcept_no, rcept_dt, report_nm, bsns_year, reprt_code, status, tries, done_at FROM periodic_new WHERE corp_code=? ORDER BY rcept_dt DESC LIMIT 8", (cc,)):
+                print(f"[정기반영]   큐 {r[1]} {r[2]} {r[3]}/{r[4]} 상태={r[5]} 시도={r[6]} 완료={r[7]}", flush=True)
+            for r in con.execute("SELECT bsns_year, reprt_code, fs_div, COUNT(*), MAX(rcept_no) FROM fin_raw WHERE corp_code=? GROUP BY 1,2,3 ORDER BY 1 DESC, 2 DESC LIMIT 12", (cc,)):
+                print(f"[정기반영]   raw {r[0]}/{r[1]}/{r[2]} {r[3]}행 rcept={r[4]}", flush=True)
+            for r in con.execute("SELECT bsns_year, reprt_code, fs_div, revenue, total_assets FROM fin_kpi WHERE corp_code=? ORDER BY 1 DESC, 2 DESC LIMIT 8", (cc,)):
+                print(f"[정기반영]   kpi {r[0]}/{r[1]}/{r[2]} 매출={r[3]} 총자산={r[4]}", flush=True)
+            for r in con.execute("SELECT job, status, msg, at FROM fetch_log WHERE corp_code=? AND job LIKE 'periodic%' ORDER BY at DESC LIMIT 5", (cc,)):
+                print(f"[정기반영]   log {r[3]} {r[0]} {r[1]} {str(r[2])[:120]}", flush=True)
+        st = con.execute("SELECT status, COUNT(*) FROM periodic_new GROUP BY status").fetchall()
+        print(f"[정기반영] 큐 전체 상태: {dict(st)}", flush=True)
+        for r in con.execute("SELECT p.corp_code, c.corp_name, p.report_nm, p.rcept_dt, p.tries FROM periodic_new p JOIN company c USING(corp_code) WHERE p.status='포기' ORDER BY p.rcept_dt DESC LIMIT 25"):
+            print(f"[정기반영]   포기 {r[1]}({r[0]}) {r[2]} {r[3]} 시도={r[4]}", flush=True)
     if a.job == "rawdump" and a.type == "상각":   # 2026-10-30: 상각비 후보가 있는데 KPI에 안 들어간 행 — 사유별 집계 + 표본(da_reject, kpi 재계산 후)
         try:
             for r in con.execute("SELECT substr(reason,1,instr(reason||' /',' /')-1) rs, COUNT(*) FROM da_reject GROUP BY 1 ORDER BY 2 DESC LIMIT 15"):
