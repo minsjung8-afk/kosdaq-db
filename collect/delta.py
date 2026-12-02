@@ -55,6 +55,7 @@ def parse_mezz_event(xml_text, kind):
     if m:
         rnd = int(m.group(1))
     out = {"round": rnd, "amount": None, "price": None, "shares": None, "dt": None}
+    t = re.sub(r"제?\s*\d+\s*회\s*차?", " ", t)             # 2026-12-02 HLB생명과학 '조정 후 교환가액 (제16회차) …' → 회차 16이 가격으로 잡힘: 회차 토큰 제거 후 숫자 추출
     if kind in ("전환", "행사", "교환"):
         out["amount"] = _amt(t, "청구금액", "행사금액", "권면총액", "전환청구금액", "행사총액")
         out["shares"] = _amt(t, "발행할 주식수", "전환주식수", "주식수")
@@ -63,6 +64,8 @@ def parse_mezz_event(xml_text, kind):
         out["amount"] = _amt(t, "상환금액", "조기상환금액", "권면총액")
     elif kind == "리픽싱":
         out["price"] = _amt(t, "조정후", "조정 후", "변경후", "변경 후")
+        if out["price"] is not None and out["price"] < 100:    # 100원 미만 '가격'은 비율·회차 등 오인
+            out["price"] = None
     md = re.search(r"(20\d{2})[.\-/년]\s*(\d{1,2})[.\-/월]\s*(\d{1,2})", t)
     if md:
         out["dt"] = f"{md.group(1)}-{int(md.group(2)):02d}-{int(md.group(3)):02d}"
@@ -74,6 +77,20 @@ def run(days=None, bgn=None, end=None):
     con.execute("""CREATE TABLE IF NOT EXISTS mezz_event (corp_code TEXT, rcept_no TEXT PRIMARY KEY, rcept_dt TEXT, kind TEXT,
                    round INTEGER, amount REAL, shares REAL, price REAL, report_nm TEXT, fetched_at TEXT)""")
     cmap = {r["corp_code"]: r["stock_code"] for r in con.execute("SELECT corp_code, stock_code FROM company")}
+    # 2026-12-02: 회차를 가격으로 오인한 리픽싱 이벤트(price < 100) 재파싱 — 최근 1년치, 건당 DART 1콜
+    bad = con.execute("SELECT rcept_no FROM mezz_event WHERE kind='리픽싱' AND price IS NOT NULL AND price < 100 AND rcept_dt >= ?",
+                      ((date.today() - timedelta(days=365)).strftime("%Y%m%d"),)).fetchall()
+    for (rn,) in bad[:60]:
+        try:
+            ev = parse_mezz_event(fetch_document_xml(rn), "리픽싱")
+            con.execute("UPDATE mezz_event SET price=? WHERE rcept_no=?", (ev["price"], rn))
+        except Exception as e:  # noqa
+            con.execute("UPDATE mezz_event SET price=NULL WHERE rcept_no=?", (rn,))
+            if "한도" in str(e):
+                break
+    if bad:
+        con.commit()
+        print(f"[delta] 리픽싱 가격 오인 {len(bad)}건 재파싱", flush=True)
     if not bgn:
         last = con.execute("SELECT MAX(msg) FROM fetch_log WHERE job='delta' AND status='ok'").fetchone()[0]
         if last and not days:
