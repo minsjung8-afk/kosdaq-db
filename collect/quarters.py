@@ -15,6 +15,8 @@ import common  # noqa: E402
 from common import connect, dart_get, log, now, to_num  # noqa: E402
 
 ORDER = ["11013", "11012", "11014", "11011"]      # 1Q, 반기, 3Q, 연간
+import os
+CAP = int(os.environ.get("QUARTERS_CAP", "3000"))   # 2026-12-04: 실행당 DART 콜 상한
 NM = {"매출액": "revenue", "수익(매출액)": "revenue", "영업수익": "revenue", "영업이익": "op_income", "영업이익(손실)": "op_income",
       "당기순이익": "net_income", "당기순이익(손실)": "net_income", "분기순이익": "net_income", "반기순이익": "net_income",
       "자산총계": "total_assets", "부채총계": "total_liab", "자본총계": "equity"}
@@ -133,7 +135,27 @@ def plan_for(con, cc, reports, fs="CFS"):
         if _premature(y, rc, fa, acc):
             continue
         empty.add((y, rc))
-    return [(y, rc) for (y, rc) in reports if (y, rc) not in have and (y, rc) not in empty]
+    # 2026-12-04 catchup 실측: 밤마다 quarters가 1,324건에 7,866콜을 쓰고 151행만 저장 — ① 제출기한 전 보고서(비12월 결산사)를 매일 다시 찌름
+    #   ② 'stale/역전' 재수집이 같은 데이터를 다시 받아 다음 날 또 대상이 됨. → 기한 전 보고서는 기한까지 건너뛰고, 30일 안에 'ok'로 받은 보고서는 다시 받지 않는다.
+    from datetime import datetime, timedelta
+    recent_ok = {(y, rc) for y, rc, fa in con.execute("SELECT bsns_year, reprt_code, fetched_at FROM quarters_done WHERE corp_code=? AND fs_div=? AND status='ok'", (cc, fs))
+                 if fa and str(fa)[:10] >= (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d")}
+    return [(y, rc) for (y, rc) in reports if (y, rc) not in have and (y, rc) not in empty and (y, rc) not in recent_ok and not _not_due(y, rc, acc)]
+
+
+def _not_due(year, rc, acc):
+    """그 보고서의 제출기한(분기말+45일, 연간+90일)이 아직 안 지났으면 True — 찔러봐야 비어 있으므로 건너뛴다(기한 뒤 첫 catchup에서 받음)."""
+    try:
+        from datetime import datetime, timedelta
+        qn = {"11013": 1, "11012": 2, "11014": 3, "11011": 4}.get(rc, 4)
+        mm = ((acc + 3 * qn - 1) % 12) + 1
+        yy = int(year) + (1 if mm <= acc and acc != 12 else 0)
+        nxt = (yy + (1 if mm == 12 else 0), 1 if mm == 12 else mm + 1)
+        q_end = datetime(nxt[0], nxt[1], 1) - timedelta(days=1)
+        due = q_end + timedelta(days=90 if rc == "11011" else 45)
+        return datetime.now() < due
+    except Exception:  # noqa
+        return False
 
 
 def _premature(year, rc, fetched_at, acc):
@@ -205,6 +227,9 @@ def run(corp_codes, limit=None, con=None, workers=4):
                 print(f"[quarters] {i}/{len(todo)}사 · {common.CALLS - c0}콜 · 저장 {saved}행", flush=True)
             if stop:
                 print(f"[quarters] DART 일일 한도 도달 — {i}/{len(todo)}사에서 중단(다음 catchup에서 이어서)", flush=True)
+                return common.CALLS - c0
+            if common.CALLS - c0 >= CAP:   # 2026-12-04: 분기 보충이 하루 예산을 다 써 상각비 보강 등 뒷단계가 못 돌던 문제 → 한 실행당 상한(나머지는 다음 catchup)
+                print(f"[quarters] 실행당 상한 {CAP:,}콜 도달 — {i}/{len(todo)}사에서 중단(뒷단계에 예산을 남김, 다음 catchup에서 이어서)", flush=True)
                 return common.CALLS - c0
     print(f"[quarters] 완료 {i}/{len(todo)}사 · {common.CALLS - c0}콜 · 저장 {saved}행", flush=True)
     return common.CALLS - c0
