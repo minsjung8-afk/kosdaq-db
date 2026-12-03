@@ -584,7 +584,7 @@ def main():
         print(f"[catchup] XBRL 단계 대상 {len(xcs)}사 / 전체 {len(ccs)}사 (감사보고서-only 비상장 {len(ccs) - len(xcs)}사 제외)", flush=True)
         steps = [("periodic", lambda: __import__("periodic_new").process(con)),
                  ("mezz", lambda: mezz.run(xcs, new_only=True, budget_sec=_budget(50 * 60))),   # 2026-11-30: 50분 예산 — v6 승격 후 사흘 연속 mezz에서 200분 소진·뒤 단계 미실행
-                 ("biz", lambda: business.run([c for c in ccs if c not in done("business") and c not in audit_only(con)], a.year - 1)),   # 감사보고서만 내는 비상장사는 사업보고서가 없어 매일 헛조회 → 제외(2026-10-25)
+                 ("biz", lambda: business.run((lambda _d, _a: [c for c in ccs if c not in _d and c not in _a])(done("business"), audit_only(con)), a.year - 1)),   # 감사보고서만 내는 비상장사는 사업보고서가 없어 매일 헛조회 → 제외(2026-10-25)
                  ("summarize", lambda: (__import__("summarize").run_all(None, model="haiku", force=False),
                                         __import__("summarize").run_unlisted(None, model="haiku", force=False))),   # 새로 받은 사업보고서만 Haiku 요약 + 사업보고서 없는 비상장사(감사보고서·신평서 기반)
                  ("audit_fix", lambda: [business.fetch_audit_opinion(con, c, str(a.year - 1)) for c in (done("business") - done("audit_opinion"))]),   # 복구로 비워진 감사의견 보강(1콜/사)
@@ -593,14 +593,14 @@ def main():
                  ("rating_resume", lambda: __import__("fss_rating").run(resume=True, budget_min=25, only_if_running=True, con=con)),
                  ("rating_guar", lambda: __import__("rating_guar").scan(con)),   # 2026-11-18 사용자(NICE인프라): 새 CP·전단채 평가서 본문의 보증 표기 확인(금감원 PDF, 새 평가서만 — DART 0)   # 2026-11-15: 1·15일 전수 조회가 150분에 다 못 끝나면 남은 회사를 매일 밤 25분씩 이어서(금감원만, DART 0)
                  ("rating_valid", lambda: __import__("rating_valid").run(con=con)),   # 새 신용평가서의 등급 유효기간(미조회분만, 2026-10-26)
-                 ("fin", lambda: financials.run_annual_fast([c for c in xcs if c not in done_annual(con)], a.year - 1, con=con)),   # 연간 재무가 아예 없는 회사만(코스피·코넥스 신규) — 분기·누적 보정은 quarters가 담당
+                 ("fin", lambda: financials.run_annual_fast((lambda _d: [c for c in xcs if c not in _d])(done_annual(con)), a.year - 1, con=con)),   # 2026-12-03: done_annual(con)이 리스트 내포 안에서 회사 수(6,189)만큼 재실행돼 fin_raw DISTINCT 조회로 80분 소모·200분에 137 kill → 1회만 평가   # 연간 재무가 아예 없는 회사만(코스피·코넥스 신규) — 분기·누적 보정은 quarters가 담당
                  ("fin_ofs", lambda: financials.run_ofs(xcs, a.year - 1, con=con)),
                  ("fin_yoy", lambda: financials.run_yoy(xcs, con=con)),       # 전년동기 BS 보강   # 별도 재무 보강(연결만 있는 회사)
                  ("quarters", lambda: quarters.run(xcs, con=con)),
                  ("short_fy", lambda: __import__("short_fy").run(None, con=con)),              # 3·6개월 결산 리츠: 새 정기보고서만 파싱해 누적 칸 갱신
                  ("kpi", lambda: print("KPI 재계산:", financials.rebuild_kpi_all(con), "건")),                       # 8분기·LTM용 분기 손익(주요계정 1콜/보고서), 한도까지
-                 ("notes", lambda: business.run_notes(con, [c for c in xcs if c not in done_notes(con)])),   # 주석(차입금·우발채무·특수관계자) — 최신 정기보고서(분기 우선) 원문만, 회사당 2콜, 한도까지
-                 ("invest", lambda: business.refresh_other_investments(con, [c for c in xcs if c not in done_invest_latest(con)], a.year - 1)),   # 타법인 출자 — 최신 분기보고서 기준으로 갱신
+                 ("notes", lambda: business.run_notes(con, (lambda _d: [c for c in xcs if c not in _d])(done_notes(con)))),   # 주석(차입금·우발채무·특수관계자) — 최신 정기보고서(분기 우선) 원문만, 회사당 2콜, 한도까지
+                 ("invest", lambda: business.refresh_other_investments(con, (lambda _d: [c for c in xcs if c not in _d])(done_invest_latest(con)), a.year - 1)),   # 타법인 출자 — 최신 분기보고서 기준으로 갱신
                  ("audit_add", lambda: _audit_add_guarded()),   # 2026-11-13: 새 정기보고서 처리(periodic)보다 뒤, 과거 보강(da_backfill)보다 앞 — 한도를 백필이 다 쓰기 전에. 2026-11-23: 일일 핵심 단계 뒤로
                  ("da_backfill", lambda: __import__("notes_v2").backfill(con, limit=4500, budget_sec=_budget(90 * 60))),   # 2026-10-29 사용자 지시 "EBITDA가 급선무": 지난 연도·분기 상각비 공백 보강을 야간 수집의 맨 앞에(한도 약 9,000콜) — 공백이 다 찰 때까지 다른 보강 단계보다 우선
                  ("da_direct", lambda: __import__("notes_v2").direct_backfill(con, years=4, limit=2000, budget_sec=_budget(50 * 60))),   # 2026-11-04 사용자 '알아서': 과거 보고서 주석의 성격별/현금흐름 조정 표로 상각비 보정(XBRL 일부 항목 누락·분기 3개월 열 오독) — 하루 2,000건씩, 약 2주
