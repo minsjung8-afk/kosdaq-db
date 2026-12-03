@@ -1482,8 +1482,41 @@ def current_rating(ratings):
     for pool in ([r for r in plain if main(r)], [r for r in plain if _cls(r) == "short"], plain,
                  [r for r in live if main(r)], live):
         if pool:
-            return pool[0]
+            return _split_low(pool)
     return None
+
+
+def _split_low(pool):
+    """2026-12-03 사용자(에코프로 NICE A- vs 한기평 BBB+): 평가사 간 스플릿이면 낮은 등급을 대표로. 일반사채·기업신용평가(ICR) 장기 등급만 비교,
+    신종·후순위는 current_rating 단계에서 이미 제외. 최신 공시 기준 1년 안의 평가사별 최신 등급끼리 비교하고, 결과 dict에 split(다른 평가사 등급)을 붙인다."""
+    from datetime import date, timedelta
+    top = pool[0]
+    if _cls(top) not in ("issuer", "senior"):
+        return top
+    dt0 = str(top.get("disc_dt") or "")[:10]
+    try:
+        cut = (date.fromisoformat(dt0) - timedelta(days=365)).isoformat()
+    except Exception:  # noqa
+        return top
+    latest = {}
+    for r in pool:   # 공시일 내림차순 → 평가사별 첫 행이 최신
+        if _cls(r) not in ("issuer", "senior"):
+            continue
+        g = (r.get("grade") or "").strip().split(" ")[0]
+        if g not in _GL or str(r.get("disc_dt") or "")[:10] < cut:
+            continue
+        latest.setdefault(r.get("agency"), r)
+    if len(latest) < 2:
+        return top
+    low = max(latest.values(), key=lambda r: _GL.index((r.get("grade") or "").strip().split(" ")[0]))
+    gl = (low.get("grade") or "").strip().split(" ")[0]
+    others = [r for r in latest.values() if (r.get("grade") or "").strip().split(" ")[0] != gl]
+    if not others:
+        return top
+    out = dict(low)
+    out["split"] = [{"agency": r.get("agency"), "grade": r.get("grade"), "disc_dt": r.get("disc_dt"), "target_type": r.get("target_type")} for r in others]
+    out["split_note"] = "평가사 스플릿 — 낮은 등급을 대표로 표시(일반사채·ICR 기준, 신종·후순위 미감안): " + " / ".join(f"{r.get('agency')} {r.get('grade')} ({r.get('disc_dt')})" for r in others)
+    return out
 
 
 def build():
@@ -1557,7 +1590,7 @@ def build():
                       "rev": k.get("revenue"), "op": k.get("op_income"), "debt": k.get("debt_ratio"),
                       "mcap": ps.get("mcap"), "opinion": ao.get("adt_opinion"), "year": k.get("bsns_year"),
                       "industry": (d["business"]["summary"] or {}).get("industry") if d["business"]["summary"] else None,
-                      "rating": cur_rt["grade"] if cur_rt else None, "rt_st": (d.get("rating_status") or {}).get("label"), "rt_aux": (f"{d['rating_aux']['grade']} {d['rating_aux']['label'].replace('유효기간 ', '').replace('등급 ', '')}" if d.get("rating_aux") and d["rating_aux"].get("kind") != "sub" else None),
+                      "rating": cur_rt["grade"] if cur_rt else None, "rt_split": ("/".join(x["grade"] for x in cur_rt["split"]) if cur_rt and cur_rt.get("split") else None), "rt_st": (d.get("rating_status") or {}).get("label"), "rt_aux": (f"{d['rating_aux']['grade']} {d['rating_aux']['label'].replace('유효기간 ', '').replace('등급 ', '')}" if d.get("rating_aux") and d["rating_aux"].get("kind") != "sub" else None),
                       "rt_sub": (d["rating_aux"]["grade"] if d.get("rating_aux") and d["rating_aux"].get("kind") == "sub" else None), "manual": MANUAL.get(c["corp_code"]),
                       "rt_guar": (None if cur_rt else next((r["grade"] for r in d["ratings"] or [] if r.get("guar") and r.get("grade") not in ("취소", "철회", "WD", "NR", "-")), None)),   # 2026-11-18 사용자: 보증부 등급만 있는 회사는 등급 뱃지 대신 '보증부 A1'로
                       "per": (d["valuation"] or {}).get("per"), "ev_ebitda": (d["valuation"] or {}).get("ev_ebitda"), "cur": _CUR,
