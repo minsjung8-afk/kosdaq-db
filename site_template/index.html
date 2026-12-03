@@ -452,7 +452,7 @@ async function tickerRows(){
   const rd=U.find(d=>(d.ratings||[]).length); const r3=[];
   if(!rd){ r3.push(pl('hd','🏷 신용등급 변동'),pl('','최근 14일 변동 없음')); }
   else { r3.push(pl('hd',`🏷 신용등급 변동 <b>${esc(md(rd.date))}</b>${rd.date!==t.date?' <span class="ar">· 오늘 변동 없음, 최근</span>':''}`));
-    for(const r of rd.ratings){ const cls=r.kind==='하향'?'dn':r.kind==='상향'?'up':'nw'; r3.push(pl(cls,`<span class="lb">${esc(r.kind)}</span><b>${esc(r.name)}</b> ${r.from?esc(r.from)+' ':''}<span class="ar">→</span> ${esc(r.to)} <span class="ar">${esc(r.agency||'')}</span>`,r.code)); } }
+    for(const r of rd.ratings){ const cls=/하향/.test(r.kind)?'dn':/상향/.test(r.kind)?'up':'nw'; r3.push(pl(cls,`<span class="lb">${esc(r.kind)}</span><b>${esc(r.name)}</b> ${r.from?esc(r.from)+' ':''}<span class="ar">→</span> ${esc(r.to)} <span class="ar">${esc(r.agency||'')}</span>`,r.code)); } }
   const band=$('#band'), bw=band.getBoundingClientRect().width||1200;
   // 2026-11-22 사용자: 「오늘 변경」·「신용등급 변동」은 기본 한 행(짧은 행이 폭 채우느라 같은 알약을 3번 반복하던 문제 해소). 단 내용이 많을 때(합친 폭이 띠 폭의 2배 초과 — 정기평가일 등급 변동 다수)는 두 행으로 나눠 3행 표시.
   const probe=document.createElement('div'); probe.className='tk2'; probe.style.animation='none'; probe.innerHTML=`<div class="tkin">${r2.join('')}</div><div class="tkin">${r3.join('')}</div>`; band.appendChild(probe);
@@ -1163,7 +1163,7 @@ addEventListener('scroll',()=>{const p=document.getElementById('estpop');if(p)p.
   function draw(){ if(!rows||!rows.length){ body.innerHTML='<p style="color:var(--mute)">최근 14일 업데이트 내역이 없습니다.</p>'; return; }
     body.innerHTML=rows.map(d=>{ const wd=['일','월','화','수','목','금','토'][new Date(d.date+'T00:00:00').getDay()]; let h=`<div class="day"><h4>${esc(d.date)}<small>(${wd})</small></h4>`;
       if(d.notes.length) h+='<ul>'+d.notes.map(t=>`<li><span class="k">기능</span>${esc(t)}</li>`).join('')+'</ul>';
-      if(d.ratings.length) h+='<ul>'+d.ratings.map(r=>`<li><span class="k">등급</span>${coLink(r.code,r.name)} · ${esc(r.agency.replace('신용평가','').replace('한국기업평가','한기평'))} <span class="rt ${r.kind==='하향'?'dn':r.kind==='상향'?'up':''}">${r.from?esc(r.from)+' → ':''}${esc(r.to)} ${esc(r.kind)}</span></li>`).join('')+'</ul>';
+      if(d.ratings.length) h+='<ul>'+d.ratings.map(r=>`<li><span class="k">등급</span>${coLink(r.code,r.name)} · ${esc(r.agency.replace('신용평가','').replace('한국기업평가','한기평'))} <span class="rt ${/하향/.test(r.kind)?'dn':/상향/.test(r.kind)?'up':''}">${r.from?esc(r.from)+' → ':''}${esc(r.to)} ${esc(r.kind)}</span></li>`).join('')+'</ul>';
       const rk=Object.keys(d.reports); if(rk.length) h+='<ul>'+rk.map(k=>`<li><span class="k">재무</span>${esc(k)}보고서 반영 ${d.reports[k].length}사 — ${list(d.reports[k],8)}</li>`).join('')+'</ul>';
       if(d.new.length) h+=`<ul><li><span class="k">신규</span>수록 회사 ${d.new.length}사 — ${list(d.new,8)}</li></ul>`;
       return h+'</div>'; }).join(''); }
