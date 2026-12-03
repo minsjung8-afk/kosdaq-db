@@ -981,13 +981,34 @@ def _rt_changes(ratings, days=14):
         k = (r.get("agency"), short)
         v = len(sc) - sc.index(g)
         dt = str(r.get("disc_dt") or "")[:10]
+        # 2026-12-03 사용자 '등급전망 하향도 포함되나': 장기 등급의 전망(긍정적/안정적/부정적)·감시(상향검토/하향검토) 변화도 변동으로 — 등급이 같아도 전망이 내려가면 '전망하향'
+        ol = _ol_score(r.get("outlook"), r.get("watch")) if not short else None
+        olab = (("감시 " + str(r.get("watch")).strip()) if r.get("watch") else (str(r.get("outlook") or "").strip() or None)) if not short else None
         if dt >= cut:
             if k not in last:
                 out.append((dt, r.get("agency"), None, g, "신규"))
             elif v != last[k][0]:
                 out.append((dt, r.get("agency"), last[k][1], g, "상향" if v > last[k][0] else "하향"))
-        last[k] = (v, g)
+            elif ol is not None and last[k][2] is not None and ol != last[k][2]:
+                out.append((dt, r.get("agency"), f"{g} {last[k][3]}", f"{g} {olab}", "전망상향" if ol > last[k][2] else "전망하향"))
+        last[k] = (v, g, ol if ol is not None else (last[k][2] if k in last else None), olab if ol is not None else (last[k][3] if k in last else None))
     return out
+
+
+def _ol_score(outlook, watch):
+    """등급전망·감시 → 점수(높을수록 좋음). 둘 다 없으면 None(비교 불가). 상향검토 3 > 긍정적 2 > 안정적 1 > 부정적 0 > 하향검토 -1, 유동적·불확실은 0.5"""
+    w = str(watch or "").strip()
+    if w:
+        if "상향" in w: return 3
+        if "하향" in w: return -1
+        if "불확실" in w or "유동" in w: return 0.5
+    o = str(outlook or "").strip()
+    if not o: return None
+    if "긍정" in o: return 2
+    if "안정" in o: return 1
+    if "부정" in o: return 0
+    if "유동" in o or "불확실" in o: return 0.5
+    return None
 
 
 def _updates(con, index, days=14):
@@ -1037,7 +1058,7 @@ def _updates(con, index, days=14):
         x = out[d]
         if not (x["notes"] or x["reports"] or x["ratings"] or x["new"]):
             continue
-        x["ratings"].sort(key=lambda r: ({"하향": 0, "상향": 1, "신규": 2}.get(r["kind"], 3), r["name"]))
+        x["ratings"].sort(key=lambda r: ({"하향": 0, "전망하향": 1, "상향": 2, "전망상향": 3, "신규": 4}.get(r["kind"], 5), r["name"]))
         rows.append(x)
     (SITE / "data" / "updates.json").write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
     print(f"[site] 업데이트 소식 {len(rows)}일치 · 등급 변동 {sum(len(x['ratings']) for x in rows)}건 · 신규 수록 {sum(len(x['new']) for x in rows)}사", flush=True)
