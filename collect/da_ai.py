@@ -129,7 +129,7 @@ def run(con=None, limit=None, codes=None, workers=6, extra_budget=None):
         for k in range(3):
             try:
                 msg = client.messages.create(model=MODEL, max_tokens=400, messages=[{"role": "user", "content": PROMPT.replace("{기간}", period) + ex}])
-                out = msg.content[0].text
+                out = "".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text")
                 i, j = out.find("{"), out.rfind("}")
                 return t, rn, json.loads(out[i:j + 1]), msg.usage.input_tokens, msg.usage.output_tokens
             except Exception as e:  # noqa

@@ -275,7 +275,7 @@ def run(con=None, limit=None, codes=None, dry=False, sample=False):
             print("[fn_ai] 예산 도달 — 중단", flush=True); break
         try:
             msg = client.messages.create(model=MODEL, max_tokens=700, messages=[{"role": "user", "content": PROMPT + "\n".join(parts)}])
-            txt = msg.content[0].text
+            txt = "".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text")
             tin, tout = msg.usage.input_tokens, msg.usage.output_tokens
         except Exception as e:  # noqa
             print(f"[fn_ai] {c['corp_name']} API 실패 {str(e)[:80]}", flush=True); continue
