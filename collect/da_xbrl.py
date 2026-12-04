@@ -229,8 +229,10 @@ def ensure(con):
                    PRIMARY KEY (corp_code, bsns_year, reprt_code, fs_div))""")
 
 
-def targets(con, corp_codes=None):
-    """da가 빈 fin_kpi 중 회사별 최신 연간 1건 + 최신 분기 1건(주 재무제표 fs). 이미 시도한 건 제외."""
+def targets(con, corp_codes=None, all_periods=False):
+    """da가 빈 fin_kpi 중 회사별 최신 연간 1건 + 최신 분기 1건(주 재무제표 fs). 이미 시도한 건 제외.
+    all_periods=True(2026-12-05, run.py da --force): 최신 1건씩이 아니라 2023년 이후 da가 빈 (회사·연도·보고서) 전부 —
+    에코프로 2025 분기·대한토지신탁 2023/24처럼 '최신'이 아니어서 한 번도 시도되지 않은 지난 기간용(1콜/보고서, 토큰 0)"""
     ensure(con)
     rows = con.execute("""SELECT k.corp_code, k.bsns_year, k.reprt_code, k.fs_div,
                                  (SELECT r.rcept_no FROM fin_raw r WHERE r.corp_code=k.corp_code AND r.bsns_year=k.bsns_year AND r.reprt_code=k.reprt_code
@@ -241,6 +243,10 @@ def targets(con, corp_codes=None):
     pick = {}
     for r in rows:
         if not r["rc"] or (corp_codes and r["corp_code"] not in corp_codes):
+            continue
+        if all_periods:
+            if r["bsns_year"] >= "2023":
+                pick.setdefault((r["corp_code"], r["bsns_year"], r["reprt_code"]), r)   # 연결·별도는 같은 XBRL 한 번에 파싱되므로 보고서당 1건
             continue
         kind = "A" if r["reprt_code"] == "11011" else "Q"
         key = (r["corp_code"], kind)
@@ -266,7 +272,7 @@ def _fetch_parse(rc, reprt_code, fs_div, debug=False):
     return True, out
 
 
-def run(corp_codes=None, limit=None, con=None, workers=8, debug=False):
+def run(corp_codes=None, limit=None, con=None, workers=8, debug=False, all_periods=False):
     from concurrent.futures import ThreadPoolExecutor
     from financials import build_kpi
     con = con or connect()
@@ -279,7 +285,7 @@ def run(corp_codes=None, limit=None, con=None, workers=8, debug=False):
     for b in bad:
         build_kpi(con, b[0], b[1], b[2])
     con.commit()
-    ts = targets(con, set(corp_codes) if corp_codes else None)
+    ts = targets(con, set(corp_codes) if corp_codes else None, all_periods=all_periods)
     try:   # 우선순위: 신용등급 보유 → 코스피 → 코스닥
         rated = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM credit_rating")}
         mk = {r[0]: r[1] for r in con.execute("SELECT corp_code, market FROM company")}
@@ -288,7 +294,7 @@ def run(corp_codes=None, limit=None, con=None, workers=8, debug=False):
         pass
     if limit:
         ts = ts[:limit]
-    print(f"[da] XBRL 상각비 대상 {len(ts)}건(연간·최신분기) · 병렬 {workers}", flush=True)
+    print(f"[da] XBRL 상각비 대상 {len(ts)}건({'2023년 이후 전 기간' if all_periods else '연간·최신분기'}) · 병렬 {workers}", flush=True)
     ok = i = 0
     c0 = common.CALLS
     with ThreadPoolExecutor(workers) as ex:
