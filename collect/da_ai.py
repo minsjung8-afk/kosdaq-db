@@ -90,7 +90,8 @@ def _targets(con, codes=None, limit=None):
     return out[:limit] if limit else out
 
 
-def run(con=None, limit=None, codes=None, workers=6):
+def run(con=None, limit=None, codes=None, workers=6, extra_budget=None):
+    """extra_budget: 이번 실행에서 쓸 추가 달러 — 누적 예산(DA_AI_BUDGET)을 이미 넘었어도 '누적+extra'까지 허용(2026-12-05 파일럿 ①)"""
     if not os.environ.get("ANTHROPIC_API_KEY"):
         print("[da_ai] ANTHROPIC_API_KEY 없음 — 건너뜀"); return 0
     import anthropic  # noqa
@@ -100,6 +101,8 @@ def run(con=None, limit=None, codes=None, workers=6):
     _ensure(con); notes_v2.ensure(con)
     budget = float(os.environ.get("DA_AI_BUDGET", "90"))   # 2026-10-30 16:59 15→40, 10-31 사용자 "예산 올려줄게·정확도 우선" → 90(전 모델 누적 기준)
     spent0 = _spent(con)
+    if extra_budget:
+        budget = spent0 + float(extra_budget)
     if spent0 >= budget:                                   # 2026-11-05 사용자 "예산이 없어": 이미 예산을 넘었으면 시작하지 않음(예전엔 한 묶음을 돌린 뒤 멈춰 밤마다 약 0.6달러씩 초과)
         print(f"[da_ai] 누적 ${spent0:.2f} ≥ 예산 ${budget:.0f} — 실행 안 함", flush=True)
         return 0
