@@ -1253,6 +1253,16 @@ def _ibk_fin(con, cc, kpi):
                     if not pair: break   # 묶음 계정이 없으면 추정하지 않고 그대로 둔다(아래 over 플래그로 경고)
                 c, pnt = pair
                 c["lv"] = 2; c["parent"] = pnt["nm"]; c["note"] = f"{pnt['nm']}에 포함된 것으로 표시 — 1단 항목 합이 그룹 합계를 넘어 하위로 내림(금액 불변)"
+            # 2026-12-04: 하위 항목이 상위보다 큰 경우(신탁계정대 > 대출채권) 금액순 정렬 때문에 상위보다 먼저 놓임 → 상위 바로 뒤로 재배열
+            by_parent = {}
+            for x in its:
+                if x.get("lv") == 2: by_parent.setdefault(x.get("parent"), []).append(x)
+            ordered = []
+            for x in its:
+                if x.get("lv") == 2: continue
+                ordered.append(x); ordered.extend(by_parent.pop(x["nm"], []))
+            for rest in by_parent.values(): ordered.extend(rest)   # 상위가 표에 없는 하위(있을 수 없지만 안전)
+            its = ordered
             G = {"total": groups_tot, "items": its}
             if tl and tl > 0 and _lv1sum() > tl * 1.005:   # 2026-12-03 전수점검: 규칙으로 못 푼 초과(766사) → 숨기지 말고 표에 경고
                 G["over"] = round(_lv1sum() / tl, 3)
