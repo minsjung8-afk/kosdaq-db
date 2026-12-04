@@ -189,11 +189,24 @@ COMBINED_PROMPT = """당신은 여신심사역이다. 아래 [A] 신용평가사
 """
 
 
+USAGE = {"tin": 0, "tout": 0}   # 2026-12-05: 실행당 토큰·비용 집계(파일럿 비용 비교용)
+PRICES = {"claude-haiku-4-5": (1.0, 5.0), "claude-sonnet-4-5": (3.0, 15.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.1, 0.5)}   # 달러/100만 토큰
+
+
+def _usage_line(model):
+    pi, po = PRICES.get(model, (3.0, 15.0))
+    return f"토큰 입력 {USAGE['tin']:,} / 출력 {USAGE['tout']:,} · 비용 ${USAGE['tin'] / 1e6 * pi + USAGE['tout'] / 1e6 * po:.2f} ({model})"
+
+
 def _call(client, model, content, tries=4):
     import time
     for k in range(tries):
         try:
             msg = client.messages.create(model=model, max_tokens=4000, messages=[{"role": "user", "content": content}])
+            try:
+                USAGE["tin"] += msg.usage.input_tokens; USAGE["tout"] += msg.usage.output_tokens
+            except Exception:  # noqa
+                pass
             return _parse_json(msg.content[0].text)
         except Exception as e:  # noqa
             if k == tries - 1:
@@ -291,7 +304,7 @@ def run_all(corp_codes=None, model="haiku", force=False, workers=10, limit=None,
                 con.commit()
                 print(f"[summarize] {i}/{len(todo)} · 성공 {n} · 실패 {fail} · {int(time.time() - t0)}초", flush=True)
     con.commit()
-    print(f"[summarize] 완료 {n}/{len(todo)} · 실패 {fail}", flush=True)
+    print(f"[summarize] 완료 {n}/{len(todo)} · 실패 {fail} · {_usage_line(mid)}", flush=True)
 
 
 # ---------------------------------------------------------------------------
@@ -400,10 +413,15 @@ def run_unlisted(corp_codes=None, model="haiku", force=False, workers=6, guard="
                     AND r.rcept_no NOT LIKE '%:전기') AS ay
            FROM company c WHERE c.market='UNLISTED'
              AND c.corp_code NOT IN (SELECT corp_code FROM business WHERE full_z IS NOT NULL OR full_text IS NOT NULL)"""
+    # 2026-12-05 catchup 실측: 28사가 매일 '근거 부족'으로 실패(DART 원문 1콜씩 헛조회) → 실패한 (회사, 감사보고서 연도)를 기록해 새 감사보고서가 올 때까지 건너뜀
+    con.execute("CREATE TABLE IF NOT EXISTS unlisted_sum_skip (corp_code TEXT PRIMARY KEY, ay TEXT, reason TEXT, at TEXT)")
+    skip = {r[0]: r[1] for r in con.execute("SELECT corp_code, ay FROM unlisted_sum_skip")}
     todo = []
     for r in con.execute(q):
         cc = r["corp_code"]
         if corp_codes and cc not in corp_codes:
+            continue
+        if not force and cc in skip and skip[cc] == str(r["ay"] or ""):
             continue
         old = con.execute("SELECT summary_json FROM business WHERE corp_code=? AND summary_json IS NOT NULL", (cc,)).fetchone()
         if old and not force:
@@ -478,11 +496,13 @@ def run_unlisted(corp_codes=None, model="haiku", force=False, workers=6, guard="
             except Exception as e:  # noqa
                 fail += 1
                 print("요약 실패", todo[i - 1][0], todo[i - 1][1], str(e)[:120], flush=True)
+                if "근거 부족" in str(e):
+                    con.execute("INSERT OR REPLACE INTO unlisted_sum_skip VALUES (?,?,?,?)", (todo[i - 1][0], str(todo[i - 1][3] or ""), str(e)[:80], now()))
             if i % 20 == 0:
                 con.commit()
                 print(f"[summarize_unlisted] {i}/{len(todo)} · 성공 {n} · 실패 {fail} · {int(time.time() - t0)}초", flush=True)
     con.commit()
-    print(f"[summarize_unlisted] 완료 {n}/{len(todo)} · 실패 {fail}", flush=True)
+    print(f"[summarize_unlisted] 완료 {n}/{len(todo)} · 실패 {fail} · {_usage_line(mid)}", flush=True)
 
 
 # ---------------------------------------------------------------------------
