@@ -1067,6 +1067,12 @@ def main():
         if a.model and a.model != "sonnet" or a.force:
             _os.environ["FN_AI_MODEL"] = _mm.get(a.model, a.model)
         __import__("fn_ai").run(con, limit=a.limit, codes=set(ccs) if a.codes else None, dry=(a.type == "fn_ai_dry"), sample=bool(a.force and a.limit and not a.codes))
+    elif a.job == "rawdump" and a.type in ("audit_mezz", "audit_mezz_dry"):   # 2026-12-05 사용자 승인 ③ 파일럿: 정기보고서 없는 비상장사 감사보고서 주석 → 사채·메자닌 잔액(Haiku, 예산 AUDIT_MEZZ_BUDGET 기본 5달러)
+        import os as _os
+        if a.model and a.model != "sonnet":
+            _os.environ["AUDIT_MEZZ_MODEL"] = {"haiku": "claude-haiku-4-5", "sonnet": "claude-sonnet-4-5"}.get(a.model, a.model)
+        import audit_mezz
+        audit_mezz.run(con, limit=a.limit, codes=set(ccs) if a.codes else None, dry=(a.type == "audit_mezz_dry"))
     elif a.job == "rawdump" and a.type == "거래소공시재스캔":   # 2026-11-19 상장유지 위험 뱃지: 최근 1년 거래소공시(pblntf_ty=I) 이벤트 보강
         import delta as _dl
         _dl.rescan_krx(days=a.limit or 365)
