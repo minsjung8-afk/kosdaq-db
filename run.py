@@ -129,6 +129,7 @@ def main():
     ap.add_argument("--model", default="sonnet", help="summarize: sonnet(기본)/haiku/opus 또는 모델 ID")
     ap.add_argument("--force", action="store_true", help="summarize: 이미 요약된 회사도 다시 생성")
     ap.add_argument("--codes", nargs="*", help="대상 종목코드 지정 (예: --codes 060310 006840) — 모든 작업 공통")
+    ap.add_argument("--budget", type=float, help="da_ai: 이번 실행에서 쓸 수 있는 추가 달러(누적 예산 DA_AI_BUDGET과 별도, 2026-12-05 파일럿 ①)")
     ap.add_argument("--hop", type=int, default=0, help="chain: 자동 이어하기 횟수(무한 반복 방지, 8회까지)")
     ap.add_argument("--steps", nargs="*", help="chain: 순서대로 실행할 작업 (예: --steps da quarters \"price:--start 2016-01-01\")")
     ap.add_argument("--dry-run", action="store_true", help="audit_fs: 적재 없이 파싱 결과(표별 행수·앞 4행)만 출력")
@@ -599,7 +600,7 @@ def main():
                  ("quarters", lambda: quarters.run(xcs, con=con)),
                  ("short_fy", lambda: __import__("short_fy").run(None, con=con)),              # 3·6개월 결산 리츠: 새 정기보고서만 파싱해 누적 칸 갱신
                  ("kpi", lambda: print("KPI 재계산:", financials.rebuild_kpi_all(con), "건")),                       # 8분기·LTM용 분기 손익(주요계정 1콜/보고서), 한도까지
-                 ("notes", lambda: business.run_notes(con, (lambda _d: [c for c in xcs if c not in _d])(done_notes(con)))),   # 주석(차입금·우발채무·특수관계자) — 최신 정기보고서(분기 우선) 원문만, 회사당 2콜, 한도까지
+                 ("notes", lambda: business.run_notes(con, (lambda _d: [c for c in xcs if c not in _d])(done_notes(con)), limit=400)),   # 2026-12-05 실측: 3분기 보고서 뒤 2,946사가 대상이 돼 800사/53분에서 200분 상한 → da_backfill·da_direct·da_ai 미실행. 밤 400사(약 25분)씩 나눠 뒤 단계에 시간을 남김   # 주석(차입금·우발채무·특수관계자) — 최신 정기보고서(분기 우선) 원문만, 회사당 2콜, 한도까지
                  ("invest", lambda: business.refresh_other_investments(con, (lambda _d: [c for c in xcs if c not in _d])(done_invest_latest(con)), a.year - 1)),   # 타법인 출자 — 최신 분기보고서 기준으로 갱신
                  ("audit_add", lambda: _audit_add_guarded()),   # 2026-11-13: 새 정기보고서 처리(periodic)보다 뒤, 과거 보강(da_backfill)보다 앞 — 한도를 백필이 다 쓰기 전에. 2026-11-23: 일일 핵심 단계 뒤로
                  ("da_backfill", lambda: __import__("notes_v2").backfill(con, limit=4500, budget_sec=_budget(90 * 60))),   # 2026-10-29 사용자 지시 "EBITDA가 급선무": 지난 연도·분기 상각비 공백 보강을 야간 수집의 맨 앞에(한도 약 9,000콜) — 공백이 다 찰 때까지 다른 보강 단계보다 우선
@@ -653,7 +654,7 @@ def main():
         notes_v2.run(set(ccs) if a.codes else None, limit=a.limit, con=con)
         print("KPI 재계산:", __import__("financials").rebuild_kpi_all(con), "건", flush=True)
     if a.job == "da_ai":                     # 2026-10-30: 규칙 파서가 못 집은 상각비를 Haiku로(예산 DA_AI_BUDGET 기본 15달러)
-        __import__("da_ai").run(con, limit=a.limit, codes=set(ccs) if a.codes else None)
+        __import__("da_ai").run(con, limit=a.limit, codes=set(ccs) if a.codes else None, extra_budget=a.budget)   # --budget N: 누적 예산을 넘었어도 이번 실행 N달러까지(2026-12-05 파일럿 ①)
     if a.job == "da_backfill":                # 2026-10-29: 지난 연도·지난 분기 상각비 보강(EBITDA 공백) — 빈 행의 보고서 원문 1콜씩, DART만
         import notes_v2
         notes_v2.backfill(con, limit=a.limit, codes=set(ccs) if a.codes else None)
