@@ -19,8 +19,8 @@ from common import connect, now  # noqa: E402
 from business import _strip, fetch_document_xml  # noqa: E402
 import notes_v2  # noqa: E402
 
-MODEL = os.environ.get("DA_AI_MODEL", "claude-sonnet-4-5")   # 2026-10-30 21:48 사용자: 예산 안에서 정확도 우선 → Sonnet(건당 약 1.5센트, Haiku의 3배)
-PRICES = {"claude-haiku-4-5": (1.0, 5.0)}
+MODEL = os.environ.get("DA_AI_MODEL", "claude-sonnet-5-5")   # 2026-12-05: sonnet-4-5가 11/30 퇴역(404) → sonnet-5-5($2/$10, 4-5보다 저렴)   # 2026-10-30 21:48 사용자: 예산 안에서 정확도 우선 → Sonnet(건당 약 1.5센트, Haiku의 3배)
+PRICES = {"claude-haiku-4-5": (1.0, 5.0), "claude-sonnet-4-5": (3.0, 15.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.1, 0.5)}
 PRICE_IN, PRICE_OUT = PRICES.get(MODEL, (3.0, 15.0))
 
 

@@ -22,7 +22,7 @@ from business import _strip, fetch_document_xml  # noqa: E402
 import notes_v2  # noqa: E402
 
 MODEL = os.environ.get("AUDIT_MEZZ_MODEL", "claude-haiku-4-5")
-PRICES = {"claude-haiku-4-5": (1.0, 5.0), "claude-sonnet-4-5": (3.0, 15.0)}
+PRICES = {"claude-haiku-4-5": (1.0, 5.0), "claude-sonnet-4-5": (3.0, 15.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.1, 0.5)}
 PRICE_IN, PRICE_OUT = PRICES.get(MODEL, (3.0, 15.0))
 _KEY = re.compile(r"사채|신주인수권|전환권|교환권|신종자본|영구채|후순위|차입금|자본증권")
 _KEY_TBL = re.compile(r"사채|신주인수권|교환|전환|신종자본|영구|후순위|자본증권")
