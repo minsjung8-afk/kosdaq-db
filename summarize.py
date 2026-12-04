@@ -35,11 +35,11 @@ def _parse_json(out: str) -> dict:
         out = out[i:j + 1]
     return json.loads(out)
 
-MODELS = {"sonnet": "claude-sonnet-4-5", "haiku": "claude-haiku-4-5", "opus": "claude-opus-4-1"}
+MODELS = {"sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-4-5", "haiku55": "claude-haiku-5-5", "opus": "claude-opus-4-8"}   # 2026-12-05: sonnet-4-5(11/30)·opus-4-1(8/5) 퇴역
 MAX_CHARS = int(os.environ.get("SUMMARY_MAX_CHARS", "45000"))      # 입력 절단(사업의 개요~생산·매출 절까지면 충분) — 비용 40% 절감
 
 
-def summarize_text(text: str, model: str = "claude-sonnet-4-5") -> dict:
+def summarize_text(text: str, model: str = "claude-sonnet-5-5") -> dict:
     import anthropic  # noqa
     client = anthropic.Anthropic()
     model = MODELS.get(model, model)
@@ -49,7 +49,7 @@ def summarize_text(text: str, model: str = "claude-sonnet-4-5") -> dict:
     return _parse_json(msg.content[0].text)
 
 
-def run(corp_codes=None, bsns_year=None, force=False, model="claude-sonnet-4-5"):
+def run(corp_codes=None, bsns_year=None, force=False, model="claude-sonnet-5-5"):
     if not os.environ.get("ANTHROPIC_API_KEY"):
         print("ANTHROPIC_API_KEY 없음 - 요약 단계 건너뜀")
         return
@@ -99,7 +99,7 @@ def _pdf_text(data: bytes, max_pages=40):
     return "\n".join((rd.pages[i].extract_text() or "") for i in range(min(n, max_pages))), n
 
 
-def run_rating(corp_codes=None, force=False, model="claude-sonnet-4-5", guard=""):
+def run_rating(corp_codes=None, force=False, model="claude-sonnet-5-5", guard=""):
     model = MODELS.get(model, model)
     """등급 보유사: 최신 기업신용평가(없으면 사채) 평가서 PDF → 사업 요약. PDF는 메모리에서만 처리."""
     import anthropic  # noqa

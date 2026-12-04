@@ -33,7 +33,7 @@ def pdf_text(path: Path, max_pages=30) -> tuple[str, int]:
     return txt, n
 
 
-def analyze_text(text: str, model="claude-sonnet-4-5") -> dict:
+def analyze_text(text: str, model="claude-sonnet-5-5") -> dict:
     import anthropic  # noqa
     client = anthropic.Anthropic()
     msg = client.messages.create(model=model, max_tokens=2500,

@@ -15,7 +15,7 @@ import threading
 from common import connect, now
 
 MODEL = os.environ.get("FIN_AI_MODEL", "claude-haiku-4-5")
-PRICES = {"claude-haiku-4-5": (1.0, 5.0), "claude-sonnet-4-5": (3.0, 15.0)}   # 달러 / 100만 토큰
+PRICES = {"claude-haiku-4-5": (1.0, 5.0), "claude-sonnet-4-5": (3.0, 15.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.1, 0.5)}   # 달러 / 100만 토큰
 PRICE_IN, PRICE_OUT = PRICES.get(MODEL, (3.0, 15.0))
 # 2026-10-30 사용자 승인(11/8 크레딧): 상위 종목은 Sonnet — 심사 빈도 높은 순(신용등급 보유 → 비상장 → 자산 큰 순). run(tier=N)
 PROMPT_SONNET_EXTRA = """
@@ -99,7 +99,7 @@ def _tier_order(con, n):
 def run(corp_codes=None, limit=None, force=False, workers=8, tier=None, model=None, budget=None):
     global MODEL, PRICE_IN, PRICE_OUT
     if model:
-        MODEL = {"haiku": "claude-haiku-4-5", "sonnet": "claude-sonnet-4-5"}.get(model, model)
+        MODEL = {"haiku": "claude-haiku-4-5", "sonnet": "claude-sonnet-5-5", "haiku55": "claude-haiku-5-5"}.get(model, model)
         PRICE_IN, PRICE_OUT = PRICES.get(MODEL, (3.0, 15.0))
     if not os.environ.get("ANTHROPIC_API_KEY"):
         print("[fin_ai] ANTHROPIC_API_KEY 없음 — 건너뜀"); return

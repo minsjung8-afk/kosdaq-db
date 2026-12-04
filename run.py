@@ -1064,14 +1064,14 @@ def main():
         import os as _os                                             # 2026-11-27 사용자 '샘플 30개 먼저': --force = 보류 해제(수동 실행만), --model sonnet/haiku, --limit N = 등급 보유사 무작위 표본
         if a.force:
             _os.environ["FN_AI_ENABLED"] = "1"
-        _mm = {"sonnet": "claude-sonnet-4-5", "haiku": "claude-haiku-4-5", "opus": "claude-opus-4-1"}
+        _mm = {"sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-4-5", "haiku55": "claude-haiku-5-5", "opus": "claude-opus-4-8"}   # 2026-12-05 퇴역 모델 교체
         if a.model and a.model != "sonnet" or a.force:
             _os.environ["FN_AI_MODEL"] = _mm.get(a.model, a.model)
         __import__("fn_ai").run(con, limit=a.limit, codes=set(ccs) if a.codes else None, dry=(a.type == "fn_ai_dry"), sample=bool(a.force and a.limit and not a.codes))
     elif a.job == "rawdump" and a.type in ("audit_mezz", "audit_mezz_dry"):   # 2026-12-05 사용자 승인 ③ 파일럿: 정기보고서 없는 비상장사 감사보고서 주석 → 사채·메자닌 잔액(Haiku, 예산 AUDIT_MEZZ_BUDGET 기본 5달러)
         import os as _os
         if a.model and a.model != "sonnet":
-            _os.environ["AUDIT_MEZZ_MODEL"] = {"haiku": "claude-haiku-4-5", "sonnet": "claude-sonnet-4-5"}.get(a.model, a.model)
+            _os.environ["AUDIT_MEZZ_MODEL"] = {"haiku": "claude-haiku-4-5", "sonnet": "claude-sonnet-5-5", "haiku55": "claude-haiku-5-5"}.get(a.model, a.model)
         import audit_mezz
         audit_mezz.run(con, limit=a.limit, codes=set(ccs) if a.codes else None, dry=(a.type == "audit_mezz_dry"))
     elif a.job == "rawdump" and a.type == "거래소공시재스캔":   # 2026-11-19 상장유지 위험 뱃지: 최근 1년 거래소공시(pblntf_ty=I) 이벤트 보강
