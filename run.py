@@ -1870,7 +1870,7 @@ def main():
         __import__("rating_valid").run(set(ccs) if a.codes else None, limit=a.limit, con=con)
     if a.job == "da":                         # 상각비 보강(XBRL 주석) — da 빈 회사의 최신 연간·분기, 1콜/보고서
         import da_xbrl
-        da_xbrl.run(ccs if a.codes else None, limit=a.limit, con=con, debug=a.debug is not None)
+        da_xbrl.run(ccs if a.codes else None, limit=a.limit, con=con, debug=a.debug is not None, all_periods=a.force)   # --force: 최신 1건씩이 아니라 2023년 이후 da 빈 기간 전부(2026-12-05 — 에코프로 2025 분기·대한토지신탁 2023/24 공백)
     if a.job == "chain":                      # 한 번의 실행에서 여러 작업을 순서대로(대기열 교체·빈 시간 방지)
         import subprocess, shlex, time, os
         me = str(Path(__file__).resolve())
