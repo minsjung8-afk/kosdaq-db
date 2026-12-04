@@ -46,7 +46,7 @@ def summarize_text(text: str, model: str = "claude-sonnet-5-5") -> dict:
     text = text[:MAX_CHARS]
     msg = client.messages.create(model=model, max_tokens=4000,
                                  messages=[{"role": "user", "content": PROMPT + text}])
-    return _parse_json(msg.content[0].text)
+    return _parse_json("".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text"))
 
 
 def run(corp_codes=None, bsns_year=None, force=False, model="claude-sonnet-5-5"):
@@ -149,7 +149,7 @@ def run_rating(corp_codes=None, force=False, model="claude-sonnet-5-5", guard=""
                 continue
             msg = client.messages.create(model=model, max_tokens=4000,
                                          messages=[{"role": "user", "content": RATING_PROMPT + _guard_text(guard, con, cc) + text[:150_000]}])
-            js = _parse_json(msg.content[0].text)
+            js = _parse_json("".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text"))
             con.execute("INSERT OR REPLACE INTO rating_summary VALUES (?,?,?,?,?,?,?,?,?)",
                         (cc, r["agency"], r["disc_dt"], r["grade"], r["file_url"], json.dumps(js, ensure_ascii=False),
                          js.get("summary_md"), pages, now()))
@@ -207,7 +207,7 @@ def _call(client, model, content, tries=4):
                 USAGE["tin"] += msg.usage.input_tokens; USAGE["tout"] += msg.usage.output_tokens
             except Exception:  # noqa
                 pass
-            return _parse_json(msg.content[0].text)
+            return _parse_json("".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text"))
         except Exception as e:  # noqa
             if k == tries - 1:
                 raise

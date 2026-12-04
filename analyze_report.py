@@ -38,7 +38,7 @@ def analyze_text(text: str, model="claude-sonnet-5-5") -> dict:
     client = anthropic.Anthropic()
     msg = client.messages.create(model=model, max_tokens=2500,
                                  messages=[{"role": "user", "content": PROMPT + text[:150_000]}])
-    out = msg.content[0].text.strip()
+    out = "".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text").strip()
     if out.startswith("```"):
         out = out.strip("`").split("\n", 1)[1]
     return json.loads(out)

@@ -148,7 +148,7 @@ def run(corp_codes=None, limit=None, force=False, workers=8, tier=None, model=No
                 return
         try:
             msg = client.messages.create(model=MODEL, max_tokens=1100, messages=[{"role": "user", "content": PROMPT + (PROMPT_SONNET_EXTRA if "sonnet" in MODEL else "") + text}])
-            out = msg.content[0].text.strip()
+            out = "".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text").strip()
             i, j = out.find("{"), out.rfind("}")
             js = json.loads(out[i:j + 1])
             with lock:
