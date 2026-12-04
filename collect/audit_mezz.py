@@ -191,7 +191,7 @@ def run(con=None, limit=None, codes=None, workers=6, dry=False):
                     if not dry:
                         con.execute("INSERT OR REPLACE INTO audit_mezz_log VALUES (?,?,?,?,?,?,?,?,?)", (cc, rn or "", 0, 0, None, tin, tout, MODEL, now()))
                     continue
-                tl = con.execute("SELECT MAX(total_liabilities) FROM fin_kpi WHERE corp_code=?", (cc,)).fetchone()
+                tl = con.execute("SELECT MAX(total_liab) FROM fin_kpi WHERE corp_code=?", (cc,)).fetchone()
                 tl = tl[0] if tl and tl[0] else None
                 items = []
                 for it in (js.get("items") or []):
