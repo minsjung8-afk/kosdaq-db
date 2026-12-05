@@ -25,6 +25,17 @@ PROMPT = """당신은 여신심사역이다. 아래는 상장사(코스피·코�
 """
 
 
+
+def _think(model):
+    """2026-12-05: 5.5 모델은 thinking이 기본 ON이라 max_tokens를 생각에 다 써 text 블록이 비는 사고(haiku-5-5 20사 전부 실패, $0.53).
+    haiku-5-5는 disabled, sonnet-5-5는 disabled 거부 → between_tools(도구 없으면 text만). 4.5 모델은 기본 OFF라 그대로."""
+    m = str(model)
+    if "haiku-5-5" in m:
+        return {"thinking": {"type": "disabled"}}
+    if "sonnet-5-5" in m or "opus-4-8" in m:
+        return {"thinking": {"type": "between_tools"}} if "sonnet-5-5" in m else {}
+    return {}
+
 def _parse_json(out: str) -> dict:
     """모델 응답에서 JSON만 안전하게 추출(코드펜스·앞뒤 설명문 제거, 첫 '{'~마지막 '}')"""
     out = out.strip()
@@ -44,7 +55,7 @@ def summarize_text(text: str, model: str = "claude-sonnet-5-5") -> dict:
     client = anthropic.Anthropic()
     model = MODELS.get(model, model)
     text = text[:MAX_CHARS]
-    msg = client.messages.create(model=model, max_tokens=4000,
+    msg = client.messages.create(model=model, **_think(model), max_tokens=4000,
                                  messages=[{"role": "user", "content": PROMPT + text}])
     return _parse_json("".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text"))
 
@@ -147,7 +158,7 @@ def run_rating(corp_codes=None, force=False, model="claude-sonnet-5-5", guard=""
             text, pages = _pdf_text(pdf)
             if len(text) < 500:
                 continue
-            msg = client.messages.create(model=model, max_tokens=4000,
+            msg = client.messages.create(model=model, **_think(model), max_tokens=4000,
                                          messages=[{"role": "user", "content": RATING_PROMPT + _guard_text(guard, con, cc) + text[:150_000]}])
             js = _parse_json("".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text"))
             con.execute("INSERT OR REPLACE INTO rating_summary VALUES (?,?,?,?,?,?,?,?,?)",
@@ -202,7 +213,7 @@ def _call(client, model, content, tries=4):
     import time
     for k in range(tries):
         try:
-            msg = client.messages.create(model=model, max_tokens=4000, messages=[{"role": "user", "content": content}])
+            msg = client.messages.create(model=model, **_think(model), max_tokens=4000, messages=[{"role": "user", "content": content}])
             try:
                 USAGE["tin"] += msg.usage.input_tokens; USAGE["tout"] += msg.usage.output_tokens
             except Exception:  # noqa

@@ -41,6 +41,17 @@ _KEEP = re.compile(r"상각|감가")
 _DROP = re.compile(r"대손|손상|처분|이자|사채|할인|누계액")
 
 
+
+def _think(model):
+    """2026-12-05: 5.5 모델은 thinking이 기본 ON이라 max_tokens를 생각에 다 써 text 블록이 비는 사고(haiku-5-5 20사 전부 실패, $0.53).
+    haiku-5-5는 disabled, sonnet-5-5는 disabled 거부 → between_tools(도구 없으면 text만). 4.5 모델은 기본 OFF라 그대로."""
+    m = str(model)
+    if "haiku-5-5" in m:
+        return {"thinking": {"type": "disabled"}}
+    if "sonnet-5-5" in m or "opus-4-8" in m:
+        return {"thinking": {"type": "between_tools"}} if "sonnet-5-5" in m else {}
+    return {}
+
 def _render(secs, fs, xml_text):
     """원문에서 상각 관련 줄만 — 현금흐름표 본문(재무제표 절) + 주석 표(fs 일치)"""
     from business import _strip
@@ -273,7 +284,7 @@ def run(con=None, limit=25, workers=4, min_gap=0.05, since="2025", kinds=("11011
         if len(ctx) < 50:
             return (r, None, "원문 발췌 없음", 0, 0)
         period = f"{y}년 " + {"11011": "연간", "11012": "반기(1~6월 누적)", "11013": "1분기", "11014": "3분기(1~9월 누적)"}.get(rc, rc)
-        msg = client.messages.create(model=MODEL, max_tokens=900, messages=[{"role": "user", "content":
+        msg = client.messages.create(model=MODEL, **_think(MODEL), max_tokens=900, messages=[{"role": "user", "content":
               PROMPT.format(period=period, fs="연결" if fs == "CFS" else "별도", a=int(site), b=int(alt)) + ctx}])
         out = "".join(getattr(b, "text", "") for b in msg.content)
         try:

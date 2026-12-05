@@ -35,6 +35,17 @@ causes는 특이사항 중 손익 관련 항목(순손실·영업적자·수익�
 """
 
 
+
+def _think(model):
+    """2026-12-05: 5.5 모델은 thinking이 기본 ON이라 max_tokens를 생각에 다 써 text 블록이 비는 사고(haiku-5-5 20사 전부 실패, $0.53).
+    haiku-5-5는 disabled, sonnet-5-5는 disabled 거부 → between_tools(도구 없으면 text만). 4.5 모델은 기본 OFF라 그대로."""
+    m = str(model)
+    if "haiku-5-5" in m:
+        return {"thinking": {"type": "disabled"}}
+    if "sonnet-5-5" in m or "opus-4-8" in m:
+        return {"thinking": {"type": "between_tools"}} if "sonnet-5-5" in m else {}
+    return {}
+
 def _e(v):
     return "-" if v is None else f"{v / 1e8:,.0f}"
 
@@ -147,7 +158,7 @@ def run(corp_codes=None, limit=None, force=False, workers=8, tier=None, model=No
             if st["stop"]:
                 return
         try:
-            msg = client.messages.create(model=MODEL, max_tokens=1100, messages=[{"role": "user", "content": PROMPT + (PROMPT_SONNET_EXTRA if "sonnet" in MODEL else "") + text}])
+            msg = client.messages.create(model=MODEL, **_think(MODEL), max_tokens=1100, messages=[{"role": "user", "content": PROMPT + (PROMPT_SONNET_EXTRA if "sonnet" in MODEL else "") + text}])
             out = "".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text").strip()
             i, j = out.find("{"), out.rfind("}")
             js = json.loads(out[i:j + 1])

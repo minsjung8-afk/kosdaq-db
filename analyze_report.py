@@ -25,6 +25,17 @@ PROMPT = """당신은 여신심사역이다. 아래는 증권사 애널리스트
 """
 
 
+
+def _think(model):
+    """2026-12-05: 5.5 모델은 thinking이 기본 ON이라 max_tokens를 생각에 다 써 text 블록이 비는 사고(haiku-5-5 20사 전부 실패, $0.53).
+    haiku-5-5는 disabled, sonnet-5-5는 disabled 거부 → between_tools(도구 없으면 text만). 4.5 모델은 기본 OFF라 그대로."""
+    m = str(model)
+    if "haiku-5-5" in m:
+        return {"thinking": {"type": "disabled"}}
+    if "sonnet-5-5" in m or "opus-4-8" in m:
+        return {"thinking": {"type": "between_tools"}} if "sonnet-5-5" in m else {}
+    return {}
+
 def pdf_text(path: Path, max_pages=30) -> tuple[str, int]:
     from pypdf import PdfReader  # noqa
     rd = PdfReader(str(path))
@@ -36,7 +47,7 @@ def pdf_text(path: Path, max_pages=30) -> tuple[str, int]:
 def analyze_text(text: str, model="claude-sonnet-5-5") -> dict:
     import anthropic  # noqa
     client = anthropic.Anthropic()
-    msg = client.messages.create(model=model, max_tokens=2500,
+    msg = client.messages.create(model=model, **_think(model), max_tokens=2500,
                                  messages=[{"role": "user", "content": PROMPT + text[:150_000]}])
     out = "".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text").strip()
     if out.startswith("```"):
