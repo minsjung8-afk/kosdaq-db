@@ -242,8 +242,9 @@ def _latest_ratings(con, include_cp=False):
     return out
 
 
-def run_all(corp_codes=None, model="haiku", force=False, workers=10, limit=None, renew=False, guard=""):
-    """전 종목 요약. force=True여도 '같은 모델·같은 근거'로 이미 만든 건 건너뜀(타임아웃 후 재개). renew=True면 무조건 다시(단위 오류 재생성용), guard=프롬프트 앞에 붙일 추가 지시"""
+def run_all(corp_codes=None, model="haiku", force=False, workers=10, limit=None, renew=False, guard="", stale=False):
+    """전 종목 요약. force=True여도 '같은 모델·같은 근거'로 이미 만든 건 건너뜀(타임아웃 후 재개). renew=True면 무조건 다시(단위 오류 재생성용), guard=프롬프트 앞에 붙일 추가 지시
+    stale=True(2026-12-05 ②): 등급 보유사 중 요약이 낡은 것만 — 요약의 등급 공시일이 최신 등급과 다르거나 신평서 결합(combined) 요약이 아닌 회사(사이트 실측 207+334=541사). 모델이 달라도 최신 근거면 건너뜀"""
     import time
     import requests
     from concurrent.futures import ThreadPoolExecutor
@@ -269,7 +270,11 @@ def run_all(corp_codes=None, model="haiku", force=False, workers=10, limit=None,
         if old and not renew and old.get("_model") == mid and old.get("_kind", "biz") == want_kind and \
            (not rr or (old.get("_rating") or {}).get("disc_dt") == rr["disc_dt"]):
             continue                                  # 이미 최신 근거로 같은 모델 요약 완료
-        if old and not force and not renew:
+        if stale:
+            fresh = bool(old) and old.get("_kind", "biz") == want_kind and (not rr or (old.get("_rating") or {}).get("disc_dt") == rr["disc_dt"])
+            if fresh:
+                continue                              # 모델만 다르고 근거는 최신 → 건너뜀(stale 모드는 낡은 것만)
+        elif old and not force and not renew:
             continue
         todo.append((cc, b, rr))
     todo.sort(key=lambda x: x[2] is None)            # 등급 보유사 먼저

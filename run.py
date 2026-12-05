@@ -136,6 +136,7 @@ def main():
     ap.add_argument("--years-back", type=int, default=None, help="audit_fs: 감사보고서를 몇 개 연도 거슬러 받을지(보고서 1개 = 당기+전기 2개년, 기본 2 → 3개년 / 4 → 5개년)")
     ap.add_argument("--web", action="store_true", help="audit_fs: OpenDART 대신 dart.fss.or.kr 웹에서 바로 수집(API 장애 시)")
     ap.add_argument("--reset-none", action="store_true", help="mezz 전수점검: '정기보고서 없음' 기록을 모두 지우고 다시 점검(DART list API 장애로 잘못 기록된 경우)")
+    ap.add_argument("--stale", action="store_true", help="summarize: 등급 보유사 중 요약이 최신 등급보다 낡았거나 신평서 결합 요약이 아닌 회사만(2026-12-05 ②)")
     ap.add_argument("--new-only", action="store_true", help="init: 기존 종목 생략 / fin·biz·rating·news: 해당 데이터가 없는 회사만")
     a = ap.parse_args()
 
@@ -644,7 +645,7 @@ def main():
         elif a.type == "비상장":              # 2026-10-25: 사업보고서 없는 비상장 등급사 = 신용평가서 + 감사보고서 '회사의 개요' + 재무 요약
             summarize.run_unlisted(set(ccs) if a.codes else None, model=a.model, force=a.force)
         else:
-            summarize.run_all(set(ccs) if a.codes else None, model=a.model, force=a.force, limit=a.limit)
+            summarize.run_all(set(ccs) if a.codes else None, model=a.model, force=a.force, limit=a.limit, stale=a.stale)   # --stale: 등급 보유사 중 요약이 낡은 것만(2026-12-05 ②)
     if a.job == "notes":                      # 주석 원문(차입금·우발채무·약정·담보·보증·소송·특수관계자·계열) — 최신 정기보고서, 회사당 1~2콜 (chain에서 단독 실행용; catchup의 notes 단계와 동일)
         import business
         have = {r[0] for r in con.execute("SELECT corp_code FROM notes_latest")} if con.execute("SELECT name FROM sqlite_master WHERE name='notes_latest'").fetchone() else set()
