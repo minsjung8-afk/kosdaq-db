@@ -42,6 +42,17 @@ JSON으로만 답하라:
 """
 
 
+
+def _think(model):
+    """2026-12-05: 5.5 모델은 thinking이 기본 ON이라 max_tokens를 생각에 다 써 text 블록이 비는 사고(haiku-5-5 20사 전부 실패, $0.53).
+    haiku-5-5는 disabled, sonnet-5-5는 disabled 거부 → between_tools(도구 없으면 text만). 4.5 모델은 기본 OFF라 그대로."""
+    m = str(model)
+    if "haiku-5-5" in m:
+        return {"thinking": {"type": "disabled"}}
+    if "sonnet-5-5" in m or "opus-4-8" in m:
+        return {"thinking": {"type": "between_tools"}} if "sonnet-5-5" in m else {}
+    return {}
+
 def _ensure(con):
     con.execute("""CREATE TABLE IF NOT EXISTS audit_mezz (corp_code TEXT, rcept_no TEXT, kind TEXT, name TEXT, face_amt REAL, remndr_amt REAL,
                    basis TEXT, maturity TEXT, rate TEXT, src TEXT, model TEXT, at TEXT)""")
@@ -169,7 +180,7 @@ def run(con=None, limit=None, codes=None, workers=6, dry=False):
             return t, rn, {"items": [], "total_bonds": None, "unit_seen": "", "_empty": True}, 0, 0, ex
         for k in range(3):
             try:
-                msg = client.messages.create(model=MODEL, max_tokens=1500, messages=[{"role": "user", "content": PROMPT + ex}])
+                msg = client.messages.create(model=MODEL, **_think(MODEL), max_tokens=1500, messages=[{"role": "user", "content": PROMPT + ex}])
                 out = "".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text")
                 i, j = out.find("{"), out.rfind("}")
                 return t, rn, json.loads(out[i:j + 1]), msg.usage.input_tokens, msg.usage.output_tokens, ex

@@ -73,6 +73,17 @@ JSON 배열로만 답하라: [{{"i": 항목번호, "reason": "…" | null, "quot
 """
 
 
+
+def _think(model):
+    """2026-12-05: 5.5 모델은 thinking이 기본 ON이라 max_tokens를 생각에 다 써 text 블록이 비는 사고(haiku-5-5 20사 전부 실패, $0.53).
+    haiku-5-5는 disabled, sonnet-5-5는 disabled 거부 → between_tools(도구 없으면 text만). 4.5 모델은 기본 OFF라 그대로."""
+    m = str(model)
+    if "haiku-5-5" in m:
+        return {"thinking": {"type": "disabled"}}
+    if "sonnet-5-5" in m or "opus-4-8" in m:
+        return {"thinking": {"type": "between_tools"}} if "sonnet-5-5" in m else {}
+    return {}
+
 def _ensure(con):
     con.execute("""CREATE TABLE IF NOT EXISTS fn_ai (corp_code TEXT, fs TEXT, nm TEXT, label TEXT, reason TEXT, quote TEXT, rcept_no TEXT,
                    model TEXT, at TEXT, PRIMARY KEY (corp_code, fs, nm, label))""")
@@ -274,7 +285,7 @@ def run(con=None, limit=None, codes=None, dry=False, sample=False):
         if _spent(con) >= BUDGET:
             print("[fn_ai] 예산 도달 — 중단", flush=True); break
         try:
-            msg = client.messages.create(model=MODEL, max_tokens=700, messages=[{"role": "user", "content": PROMPT + "\n".join(parts)}])
+            msg = client.messages.create(model=MODEL, **_think(MODEL), max_tokens=700, messages=[{"role": "user", "content": PROMPT + "\n".join(parts)}])
             txt = "".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text")
             tin, tout = msg.usage.input_tokens, msg.usage.output_tokens
         except Exception as e:  # noqa

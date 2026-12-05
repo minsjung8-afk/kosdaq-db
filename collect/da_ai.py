@@ -24,6 +24,17 @@ PRICES = {"claude-haiku-4-5": (1.0, 5.0), "claude-sonnet-4-5": (3.0, 15.0), "cla
 PRICE_IN, PRICE_OUT = PRICES.get(MODEL, (3.0, 15.0))
 
 
+
+def _think(model):
+    """2026-12-05: 5.5 모델은 thinking이 기본 ON이라 max_tokens를 생각에 다 써 text 블록이 비는 사고(haiku-5-5 20사 전부 실패, $0.53).
+    haiku-5-5는 disabled, sonnet-5-5는 disabled 거부 → between_tools(도구 없으면 text만). 4.5 모델은 기본 OFF라 그대로."""
+    m = str(model)
+    if "haiku-5-5" in m:
+        return {"thinking": {"type": "disabled"}}
+    if "sonnet-5-5" in m or "opus-4-8" in m:
+        return {"thinking": {"type": "between_tools"}} if "sonnet-5-5" in m else {}
+    return {}
+
 def _spent(con):
     """da_ai_log 누적 비용 — 행마다 그 행의 모델 단가로(2026-10-31: Haiku 1,440건을 Sonnet 단가로 셈해 $46로 부풀려 예산이 즉시 소진됐던 오류 수정)"""
     tot = 0.0
@@ -128,7 +139,7 @@ def run(con=None, limit=None, codes=None, workers=6, extra_budget=None):
         period = "당기(사업연도)" if rc == "11011" else "당기 누적(분기·반기)"
         for k in range(3):
             try:
-                msg = client.messages.create(model=MODEL, max_tokens=400, messages=[{"role": "user", "content": PROMPT.replace("{기간}", period) + ex}])
+                msg = client.messages.create(model=MODEL, **_think(MODEL), max_tokens=400, messages=[{"role": "user", "content": PROMPT.replace("{기간}", period) + ex}])
                 out = "".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text")
                 i, j = out.find("{"), out.rfind("}")
                 return t, rn, json.loads(out[i:j + 1]), msg.usage.input_tokens, msg.usage.output_tokens
