@@ -55,7 +55,7 @@ def summarize_text(text: str, model: str = "claude-sonnet-5-5") -> dict:
     client = anthropic.Anthropic()
     model = MODELS.get(model, model)
     text = text[:MAX_CHARS]
-    msg = client.messages.create(model=model, **_think(model), max_tokens=4000,
+    msg = client.messages.create(model=model, **_think(model), max_tokens=_max_tokens(model),
                                  messages=[{"role": "user", "content": PROMPT + text}])
     return _parse_json("".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text"))
 
@@ -158,7 +158,7 @@ def run_rating(corp_codes=None, force=False, model="claude-sonnet-5-5", guard=""
             text, pages = _pdf_text(pdf)
             if len(text) < 500:
                 continue
-            msg = client.messages.create(model=model, **_think(model), max_tokens=4000,
+            msg = client.messages.create(model=model, **_think(model), max_tokens=_max_tokens(model),
                                          messages=[{"role": "user", "content": RATING_PROMPT + _guard_text(guard, con, cc) + text[:150_000]}])
             js = _parse_json("".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text"))
             con.execute("INSERT OR REPLACE INTO rating_summary VALUES (?,?,?,?,?,?,?,?,?)",
@@ -209,16 +209,27 @@ def _usage_line(model):
     return f"토큰 입력 {USAGE['tin']:,} / 출력 {USAGE['tout']:,} · 비용 ${USAGE['tin'] / 1e6 * pi + USAGE['tout'] / 1e6 * po:.2f} ({model})"
 
 
+def _max_tokens(model):
+    """2026-12-06: sonnet-5-5는 같은 프롬프트에 haiku보다 장황해 4000에서 JSON이 잘림(20사 중 17사 실패, 4회 재시도로 $9.67 낭비) → 8000"""
+    m = str(model)
+    return 8000 if ("sonnet-5-5" in m or "opus" in m) else 4000
+
+
 def _call(client, model, content, tries=4):
     import time
     for k in range(tries):
         try:
-            msg = client.messages.create(model=model, **_think(model), max_tokens=4000, messages=[{"role": "user", "content": content}])
+            msg = client.messages.create(model=model, **_think(model), max_tokens=_max_tokens(model), messages=[{"role": "user", "content": content}])
             try:
                 USAGE["tin"] += msg.usage.input_tokens; USAGE["tout"] += msg.usage.output_tokens
             except Exception:  # noqa
                 pass
-            return _parse_json("".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text"))
+            text = "".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text")
+            if getattr(msg, "stop_reason", "") == "max_tokens":
+                raise ValueError(f"max_tokens {_max_tokens(model)} 초과(출력 {msg.usage.output_tokens}토큰) — 재시도 안 함")
+            return _parse_json(text)
+        except ValueError as e:   # JSON 파싱 실패·출력 잘림은 재시도해도 같은 결과(비용만 4배) → 즉시 실패
+            raise
         except Exception as e:  # noqa
             if k == tries - 1:
                 raise
