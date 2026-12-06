@@ -2,6 +2,7 @@
 없거나 키가 없으면 건너뜀. 프롬프트는 심사 관점 필드로 고정해 DB 컬럼처럼 쓴다."""
 import json
 import os
+from pathlib import Path
 
 from common import connect, now, ztext
 
@@ -215,8 +216,44 @@ def _max_tokens(model):
     return 8000 if ("sonnet-5-5" in m or "opus" in m) else 4000
 
 
+def _usage_cost(model):
+    pi, po = PRICES.get(model, (3.0, 15.0))
+    return USAGE["tin"] / 1e6 * pi + USAGE["tout"] / 1e6 * po
+
+
+# 2026-12-06 사고 재발 방지: sonnet 250사 실행이 85% 실패하면서 $75를 태움(출력 잘림을 4회 재시도). 실행당 달러 상한과 실패율 차단기.
+#  - 상한(기본 $5, --budget N 또는 SUMMARIZE_BUDGET)을 넘으면 남은 회사는 호출하지 않고 중단
+#  - 10사 이상 끝난 뒤 실패율이 20%를 넘으면 중단(설정 오류는 한두 사가 아니라 전부 실패하므로 조기에 잡힘)
+#  - 중단 시 ai_halt.txt를 남겨 같은 chain의 뒤 AI 단계도 건너뛰게 함(run.py chain)
+HALT = {"on": False, "why": ""}
+DEFAULT_BUDGET = float(os.environ.get("SUMMARIZE_BUDGET", "5"))
+
+
+def _halt(why):
+    if not HALT["on"]:
+        HALT["on"] = True; HALT["why"] = why
+        print(f"[summarize] ⛔ 중단: {why} — 남은 회사는 호출하지 않음", flush=True)
+        try:
+            Path(__file__).with_name("ai_halt.txt").write_text(why, encoding="utf-8")
+        except Exception:  # noqa
+            pass
+
+
+def _check_breaker(model, done, fail, budget):
+    if _usage_cost(model) > budget:
+        _halt(f"비용 ${_usage_cost(model):.2f} > 상한 ${budget:.2f}")
+    elif done >= 10 and fail / done > 0.2:
+        _halt(f"실패율 {fail}/{done} > 20%")
+
+
+class Halted(Exception):
+    pass
+
+
 def _call(client, model, content, tries=4):
     import time
+    if HALT["on"]:
+        raise Halted(HALT["why"])
     for k in range(tries):
         try:
             msg = client.messages.create(model=model, **_think(model), max_tokens=_max_tokens(model), messages=[{"role": "user", "content": content}])
@@ -253,7 +290,7 @@ def _latest_ratings(con, include_cp=False):
     return out
 
 
-def run_all(corp_codes=None, model="haiku", force=False, workers=10, limit=None, renew=False, guard="", stale=False):
+def run_all(corp_codes=None, model="haiku", force=False, workers=10, limit=None, renew=False, guard="", stale=False, budget=None):
     """전 종목 요약. force=True여도 '같은 모델·같은 근거'로 이미 만든 건 건너뜀(타임아웃 후 재개). renew=True면 무조건 다시(단위 오류 재생성용), guard=프롬프트 앞에 붙일 추가 지시
     stale=True(2026-12-05 ②): 등급 보유사 중 요약이 낡은 것만 — 요약의 등급 공시일이 최신 등급과 다르거나 신평서 결합(combined) 요약이 아닌 회사(사이트 실측 207+334=541사). 모델이 달라도 최신 근거면 건너뜀"""
     import time
@@ -314,7 +351,10 @@ def run_all(corp_codes=None, model="haiku", force=False, workers=10, limit=None,
         js["_kind"] = "biz"
         return cc, b, js
 
-    n = fail = 0
+    n = fail = skipped = 0
+    budget = DEFAULT_BUDGET if budget is None else float(budget)
+    HALT["on"] = False
+    print(f"[summarize] 비용 상한 ${budget:.2f} · 실패율 20% 초과 시 중단", flush=True)
     t0 = time.time()
     with ThreadPoolExecutor(workers) as ex:
         for i, fut in enumerate([ex.submit(work, it) for it in todo], 1):
@@ -324,14 +364,17 @@ def run_all(corp_codes=None, model="haiku", force=False, workers=10, limit=None,
                 con.execute("UPDATE business SET summary_json=?, summary_md=?, summarized_at=? WHERE corp_code=? AND bsns_year=?",
                             (json.dumps(js, ensure_ascii=False), js.get("summary_md"), now(), cc, b["bsns_year"]))
                 n += 1
+            except Halted:
+                skipped += 1
             except Exception as e:  # noqa
                 fail += 1
                 print("요약 실패", todo[i - 1][0], str(e)[:150], flush=True)
+            _check_breaker(mid, n + fail, fail, budget)
             if i % 25 == 0:
                 con.commit()
                 print(f"[summarize] {i}/{len(todo)} · 성공 {n} · 실패 {fail} · {int(time.time() - t0)}초", flush=True)
     con.commit()
-    print(f"[summarize] 완료 {n}/{len(todo)} · 실패 {fail} · {_usage_line(mid)}", flush=True)
+    print(f"[summarize] 완료 {n}/{len(todo)} · 실패 {fail} · 미호출 {skipped} · {_usage_line(mid)}", flush=True)
 
 
 # ---------------------------------------------------------------------------
@@ -419,7 +462,7 @@ def _fin_digest(con, cc):
     return "\n".join(out)
 
 
-def run_unlisted(corp_codes=None, model="haiku", force=False, workers=6, guard=""):
+def run_unlisted(corp_codes=None, model="haiku", force=False, workers=6, guard="", budget=None):
     """대상: market=UNLISTED 중 사업보고서 원문(business.full_text)이 없는 회사. 감사보고서 접수번호는 fin_raw(감사보고서 파서 적재분)에서."""
     import time
     import requests
@@ -506,6 +549,10 @@ def run_unlisted(corp_codes=None, model="haiku", force=False, workers=6, guard="
         return _tl.con
 
     n = fail = 0
+    budget = DEFAULT_BUDGET if budget is None else float(budget)
+    HALT["on"] = False
+    skipped = fail_free = 0
+    print(f"[summarize_unlisted] 비용 상한 ${budget:.2f} · 실패율 20% 초과 시 중단", flush=True)
     t0 = time.time()
     with ThreadPoolExecutor(workers) as ex:
         for i, fut in enumerate([ex.submit(work, it) for it in todo], 1):
@@ -520,16 +567,20 @@ def run_unlisted(corp_codes=None, model="haiku", force=False, workers=6, guard="
                                rcept_no=COALESCE(business.rcept_no, excluded.rcept_no)""",
                             (cc, y, arc, "11011", ov or None, json.dumps(js, ensure_ascii=False), js.get("summary_md"), now(), now()))
                 n += 1
+            except Halted:
+                skipped += 1
             except Exception as e:  # noqa
                 fail += 1
                 print("요약 실패", todo[i - 1][0], todo[i - 1][1], str(e)[:120], flush=True)
                 if "근거 부족" in str(e):
                     con.execute("INSERT OR REPLACE INTO unlisted_sum_skip VALUES (?,?,?,?)", (todo[i - 1][0], str(todo[i - 1][3] or ""), str(e)[:80], now()))
+                    fail_free += 1                    # AI 호출 전 실패(비용 0) — 차단기 실패율에서 제외
+            _check_breaker(mid, n + fail - fail_free, fail - fail_free, budget)
             if i % 20 == 0:
                 con.commit()
                 print(f"[summarize_unlisted] {i}/{len(todo)} · 성공 {n} · 실패 {fail} · {int(time.time() - t0)}초", flush=True)
     con.commit()
-    print(f"[summarize_unlisted] 완료 {n}/{len(todo)} · 실패 {fail} · {_usage_line(mid)}", flush=True)
+    print(f"[summarize_unlisted] 완료 {n}/{len(todo)} · 실패 {fail} · 미호출 {skipped} · {_usage_line(mid)}", flush=True)
 
 
 # ---------------------------------------------------------------------------

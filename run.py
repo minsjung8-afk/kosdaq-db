@@ -126,10 +126,10 @@ def main():
     ap.add_argument("--debug", nargs="*", help="mezz: 종목코드 지정 진단·강제 재추출 (예: --debug 178320)")
     ap.add_argument("--start", help="price: 시세 수집 시작일 YYYY-MM-DD (기본 3년 전). 과거 백필 시 예: --start 2016-01-01")
     ap.add_argument("--type", default="기업신용평가", help="unlisted: 금감원 평가대상종류 필터(기본 기업신용평가, \"\"=전수)")
-    ap.add_argument("--model", default="sonnet", help="summarize: sonnet(기본)/haiku/opus 또는 모델 ID")
+    ap.add_argument("--model", default="haiku55", help="summarize: haiku55(기본, 2026-12-06 sonnet→haiku-5-5: 20배 저렴·품질 동등 이상)/sonnet/haiku(4-5)/opus 또는 모델 ID")
     ap.add_argument("--force", action="store_true", help="summarize: 이미 요약된 회사도 다시 생성")
     ap.add_argument("--codes", nargs="*", help="대상 종목코드 지정 (예: --codes 060310 006840) — 모든 작업 공통")
-    ap.add_argument("--budget", type=float, help="da_ai: 이번 실행에서 쓸 수 있는 추가 달러(누적 예산 DA_AI_BUDGET과 별도, 2026-12-05 파일럿 ①)")
+    ap.add_argument("--budget", type=float, help="da_ai: 이번 실행에서 쓸 수 있는 추가 달러(누적 예산 DA_AI_BUDGET과 별도) · summarize: 실행당 달러 상한(기본 $5, 2026-12-06 사고 후 강제)")
     ap.add_argument("--hop", type=int, default=0, help="chain: 자동 이어하기 횟수(무한 반복 방지, 8회까지)")
     ap.add_argument("--steps", nargs="*", help="chain: 순서대로 실행할 작업 (예: --steps da quarters \"price:--start 2016-01-01\")")
     ap.add_argument("--dry-run", action="store_true", help="audit_fs: 적재 없이 파싱 결과(표별 행수·앞 4행)만 출력")
@@ -323,7 +323,7 @@ def main():
                            ("biz", lambda: business.run(new, a.year - 1)),                             # 사업내용·주주·감사의견(사업보고서 없으면 fail 기록)
                            ("mezz", lambda: mezz.run(set(new), new_only=True)),
                            ("rating", lambda: fss_rating.run(set(new))),
-                           ("summarize", lambda: __import__("summarize").run_all(set(new), model="haiku", force=False))):
+                           ("summarize", lambda: __import__("summarize").run_all(set(new), model="haiku55", force=False))):
                 try:
                     print(f"[newlist] {nm} 시작 ({len(new)}사)", flush=True); fn(); con.commit()
                 except Exception as e:  # noqa
@@ -427,7 +427,7 @@ def main():
                            ("rating", lambda: fss_rating.run(set(new))),
                            ("notes", lambda: business.run_notes(con, new)),
                            ("da_notes", lambda: __import__("notes_v2").run(set(new), con=con)),
-                           ("summarize", lambda: __import__("summarize").run_all(set(new), model="haiku", force=False)))):
+                           ("summarize", lambda: __import__("summarize").run_all(set(new), model="haiku55", force=False)))):
                 try:
                     print(f"[unlisted_add] {nm} 시작 ({len(new)}사)", flush=True); fn(); con.commit()
                 except Exception as e:  # noqa
@@ -453,7 +453,7 @@ def main():
                 print(f"[unlisted_add] 검토의견 오류: {e}", flush=True)
             if a.type in ("수동", "감사보고서"):   # 감사보고서만 있는 회사의 사업내용 요약(회사의 개요 + 재무 요약, Haiku)
                 try:
-                    __import__("summarize").run_unlisted(set(new), model="haiku")
+                    __import__("summarize").run_unlisted(set(new), model="haiku55")
                 except Exception as e:  # noqa
                     print(f"[unlisted_add] 요약 오류: {e}", flush=True)
     if a.job == "fin_ai":                    # 재무 특이사항 AI 보강(Haiku, 예산 FIN_AI_BUDGET 기본 60달러) — 2026-10-28
@@ -593,8 +593,8 @@ def main():
         steps = [("periodic", lambda: __import__("periodic_new").process(con)),
                  ("mezz", lambda: mezz.run(xcs, new_only=True, budget_sec=_budget(50 * 60))),   # 2026-11-30: 50분 예산 — v6 승격 후 사흘 연속 mezz에서 200분 소진·뒤 단계 미실행
                  ("biz", lambda: business.run((lambda _d, _a: [c for c in ccs if c not in _d and c not in _a])(done("business"), audit_only(con)), a.year - 1)),   # 감사보고서만 내는 비상장사는 사업보고서가 없어 매일 헛조회 → 제외(2026-10-25)
-                 ("summarize", lambda: (__import__("summarize").run_all(None, model="haiku", force=False),
-                                        __import__("summarize").run_unlisted(None, model="haiku", force=False))),   # 새로 받은 사업보고서만 Haiku 요약 + 사업보고서 없는 비상장사(감사보고서·신평서 기반)
+                 ("summarize", lambda: (__import__("summarize").run_all(None, model="haiku55", force=False),
+                                        __import__("summarize").run_unlisted(None, model="haiku55", force=False))),   # 2026-12-06 haiku-5-5로 고정(4-5 대비 1/10 비용, 2,924사 재생성 검증). 새로 받은 사업보고서만 요약 + 사업보고서 없는 비상장사(감사보고서·신평서 기반)
                  ("audit_fix", lambda: [business.fetch_audit_opinion(con, c, str(a.year - 1)) for c in (done("business") - done("audit_opinion"))]),   # 복구로 비워진 감사의견 보강(1콜/사)
                  ("review", lambda: business.run_review(con)),   # 최근 분기·반기 검토의견(미조회분만, 2026-10-26)
                  ("rating_delta", lambda: __import__("fss_rating").run_delta(con=con, days=7)),   # 2026-11-13 사용자 '등급도 잘 모니터링': 주말·아침 실패에도 빠지지 않게 야간(매일)에도 최근 7일 금감원 목록 재확인(DART 호출 없음)
@@ -649,9 +649,9 @@ def main():
         if a.type == "단위":                # 2026-10-30: 단위 검증에 걸린 요약만 억원 지시로 재생성
             summarize.run_unitfix(model=a.model, limit=a.limit)
         elif a.type == "비상장":              # 2026-10-25: 사업보고서 없는 비상장 등급사 = 신용평가서 + 감사보고서 '회사의 개요' + 재무 요약
-            summarize.run_unlisted(set(ccs) if a.codes else None, model=a.model, force=a.force)
+            summarize.run_unlisted(set(ccs) if a.codes else None, model=a.model, force=a.force, budget=a.budget)
         else:
-            summarize.run_all(set(ccs) if a.codes else None, model=a.model, force=a.force, limit=a.limit, stale=a.stale)   # --stale: 등급 보유사 중 요약이 낡은 것만(2026-12-05 ②)
+            summarize.run_all(set(ccs) if a.codes else None, model=a.model, force=a.force, limit=a.limit, stale=a.stale, budget=a.budget)   # --budget: 실행당 달러 상한(기본 $5)   # --stale: 등급 보유사 중 요약이 낡은 것만(2026-12-05 ②)
     if a.job == "notes":                      # 주석 원문(차입금·우발채무·약정·담보·보증·소송·특수관계자·계열) — 최신 정기보고서, 회사당 1~2콜 (chain에서 단독 실행용; catchup의 notes 단계와 동일)
         import business
         have = {r[0] for r in con.execute("SELECT corp_code FROM notes_latest")} if con.execute("SELECT name FROM sqlite_master WHERE name='notes_latest'").fetchone() else set()
@@ -882,7 +882,7 @@ def main():
                     got.add(cc)
             print(f"[신규상장] 원문 확보 {len(got)}/{len(live)}사 → Haiku 요약", flush=True)
             if got:
-                _sm.run_all(got, model="haiku", force=False, workers=6, limit=80)
+                _sm.run_all(got, model="haiku55", force=False, workers=6, limit=80)
             for r in con.execute(f"SELECT c.corp_name, b.bsns_year, b.reprt_code, substr(b.summary_md,1,80) FROM business b JOIN company c USING(corp_code) WHERE b.corp_code IN ({','.join('?'*len(got)) or 'NULL'}) AND b.summary_json IS NOT NULL", tuple(got)):
                 print(f"  [요약] {r[0]} {r[1]} {r[2]}: {r[3]}", flush=True)
     elif a.job == "rawdump" and a.type.startswith("상각비과거보정"):   # 2026-11-04 사용자 '알아서': 과거 보고서 주석의 성격별/현금흐름 조정 표로 상각비 보정 — 보고서당 DART 1콜. '상각비과거보정점검' = 대상 수만, '상각비과거보정3000' = 최대 3,000건
@@ -1896,8 +1896,15 @@ def main():
             arg = "--hop " + str(a.hop + 1) + " --steps " + " ".join(shlex.quote(x) for x in remaining)
             Path(me).with_name("continue.txt").write_text(arg, encoding="utf-8")
             print(f"[chain] 제한 시간 도달 — 남은 단계 자동 이어하기 예약: {remaining}", flush=True)
+        AI_STEPS = ("summarize", "da_ai", "fin_ai", "verify", "rawdump")   # 2026-12-06: 앞 AI 단계가 비용 상한·실패율로 중단되면(ai_halt.txt) 뒤 AI 단계는 건너뜀 — sonnet 250사 $75 사고 재발 방지
+        halt_f = Path(me).with_name("ai_halt.txt")
+        if halt_f.exists():
+            halt_f.unlink()
         for si, st in enumerate(steps):
             nm, _, rest = st.partition(":")
+            if nm in AI_STEPS and halt_f.exists():
+                print(f"[chain] ⛔ {nm} {rest} 건너뜀 — 앞 단계 중단: {halt_f.read_text(encoding='utf-8')[:80]}", flush=True)
+                continue
             print(f"[chain] ▶ {nm} {rest}", flush=True)
             p = subprocess.Popen([sys.executable, me, nm] + shlex.split(rest), env={**os.environ, "KOSDAQ_IN_CHAIN": "1"})   # 하위 작업은 continue.txt를 직접 쓰지 않음(chain이 관리)
             last = time.time()
