@@ -539,6 +539,12 @@ def main():
                 return {r[0] for r in con.execute("SELECT corp_code FROM notes_latest")}
             except Exception:  # noqa
                 return set()
+        def _rotate(lst, n):                       # 2026-12-06: 완료 표시가 없는 단계의 일일 상한 — 날짜 기준으로 시작 위치를 돌려 매일 다른 n건
+            if len(lst) <= n:
+                return lst
+            import datetime as _dt
+            off = (_dt.date.today().toordinal() * n) % len(lst)
+            return (lst[off:] + lst[:off])[:n]
         def done_invest_latest(con):               # 이미 분기보고서(11012/11013/11014) 기준으로 받은 회사
             try:
                 return {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM other_invest WHERE reprt_code IN ('11012','11013','11014')")}
@@ -602,7 +608,7 @@ def main():
                  ("short_fy", lambda: __import__("short_fy").run(None, con=con)),              # 3·6개월 결산 리츠: 새 정기보고서만 파싱해 누적 칸 갱신
                  ("kpi", lambda: print("KPI 재계산:", financials.rebuild_kpi_all(con), "건")),                       # 8분기·LTM용 분기 손익(주요계정 1콜/보고서), 한도까지
                  ("notes", lambda: business.run_notes(con, (lambda _d: [c for c in xcs if c not in _d])(done_notes(con)), limit=400)),   # 2026-12-05 실측: 3분기 보고서 뒤 2,946사가 대상이 돼 800사/53분에서 200분 상한 → da_backfill·da_direct·da_ai 미실행. 밤 400사(약 25분)씩 나눠 뒤 단계에 시간을 남김   # 주석(차입금·우발채무·특수관계자) — 최신 정기보고서(분기 우선) 원문만, 회사당 2콜, 한도까지
-                 ("invest", lambda: business.refresh_other_investments(con, (lambda _d: [c for c in xcs if c not in _d])(done_invest_latest(con)), a.year - 1)),   # 타법인 출자 — 최신 분기보고서 기준으로 갱신
+                 ("invest", lambda: business.refresh_other_investments(con, _rotate((lambda _d: [c for c in xcs if c not in _d])(done_invest_latest(con)), 500), a.year - 1)),   # 타법인 출자 — 최신 분기보고서 기준으로 갱신. 2026-12-06: 출자 없는 회사는 완료 표시가 안 돼 매일 3,292사 전부 재시도(1,200사/47분)→200분 상한에 걸려 da_backfill 이하가 영영 안 돎 → 하루 500사, 날짜로 구간 회전
                  ("audit_add", lambda: _audit_add_guarded()),   # 2026-11-13: 새 정기보고서 처리(periodic)보다 뒤, 과거 보강(da_backfill)보다 앞 — 한도를 백필이 다 쓰기 전에. 2026-11-23: 일일 핵심 단계 뒤로
                  ("da_backfill", lambda: __import__("notes_v2").backfill(con, limit=4500, budget_sec=_budget(90 * 60))),   # 2026-10-29 사용자 지시 "EBITDA가 급선무": 지난 연도·분기 상각비 공백 보강을 야간 수집의 맨 앞에(한도 약 9,000콜) — 공백이 다 찰 때까지 다른 보강 단계보다 우선
                  ("da_direct", lambda: __import__("notes_v2").direct_backfill(con, years=4, limit=2000, budget_sec=_budget(50 * 60))),   # 2026-11-04 사용자 '알아서': 과거 보고서 주석의 성격별/현금흐름 조정 표로 상각비 보정(XBRL 일부 항목 누락·분기 3개월 열 오독) — 하루 2,000건씩, 약 2주
