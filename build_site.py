@@ -416,6 +416,8 @@ def company_detail(con, c):
         "mezz_chk": _safe(lambda: (q(con, "SELECT report_nm, at FROM mezz_checked WHERE corp_code=? AND report_nm LIKE ? ORDER BY rcept_no DESC LIMIT 1", cc, f"%#v{_mezz_ver()}") or [None])[0]),   # 2026-11-29 사용자('전환사채 잔액 없는 것도 봐야'): 현행 파서(v6 발행실적표·주석 폴백)로 점검한 것만 '점검 완료' — 구버전(#v5)은 2026 양식에서 표가 없어 헛점검이므로 '미점검'으로 둠
         "mezz_events": _safe(lambda: q(con, "SELECT rcept_no, rcept_dt, kind, round, amount, shares, price, remaining, report_nm FROM mezz_event WHERE corp_code=? ORDER BY rcept_dt DESC LIMIT 30", cc)),
         "mezz_issue": _eb_target(con, c, q(con, "SELECT * FROM mezz_issue WHERE corp_code=? ORDER BY COALESCE(bddd, pymd, rcept_no) DESC", cc)),
+        "audit_bonds": _safe(lambda: q(con, "SELECT rcept_no, kind, name, face_amt, remndr_amt, basis, maturity, rate, src, model, at FROM audit_mezz WHERE corp_code=? ORDER BY COALESCE(maturity,'9999'), kind, name", cc)) or [],   # 2026-12-06 3-2-1 일반사채·신종자본증권(감사보고서 주석 AI 추출)
+        "audit_bonds_chk": _safe(lambda: (q(con, "SELECT rcept_no, ok, n_items, tin, at FROM audit_mezz_log WHERE corp_code=? AND rcept_no<>''", cc) or [None])[0]),
         "news": q(con, "SELECT dt, title, source, url FROM news WHERE corp_code=? ORDER BY dt DESC LIMIT 60", cc),
         "peers": _peers(con, c, ps[0] if ps else None),
         "other_invest": q(con, """SELECT * FROM other_invest WHERE corp_code=? AND COALESCE(rcept_no,'')||bsns_year||COALESCE(reprt_code,'11011') =
