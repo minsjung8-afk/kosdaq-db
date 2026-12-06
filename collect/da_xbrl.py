@@ -236,12 +236,28 @@ def targets(con, corp_codes=None, all_periods=False):
     ensure(con)
     rows = con.execute("""SELECT k.corp_code, k.bsns_year, k.reprt_code, k.fs_div,
                                  (SELECT r.rcept_no FROM fin_raw r WHERE r.corp_code=k.corp_code AND r.bsns_year=k.bsns_year AND r.reprt_code=k.reprt_code
-                                   AND r.fs_div=k.fs_div AND r.rcept_no IS NOT NULL AND r.rcept_no NOT LIKE '%:전기' LIMIT 1) rc
+                                   AND r.fs_div=k.fs_div AND r.rcept_no IS NOT NULL AND r.rcept_no NOT LIKE '%:전기' LIMIT 1) rc_raw,
+                                 CASE WHEN k.rcept_no IS NOT NULL AND k.rcept_no NOT LIKE '%:전기' THEN k.rcept_no END rc_kpi
                           FROM fin_kpi k WHERE k.da IS NULL AND k.op_income IS NOT NULL
                           """ + ("" if (all_periods and corp_codes) else   # 2026-12-06: --force --codes 지정 시에는 이미 시도한(notag·noxbrl) 건도 다시(진단·재시도용)
                           "AND NOT EXISTS (SELECT 1 FROM da_xbrl x WHERE x.corp_code=k.corp_code AND x.bsns_year=k.bsns_year AND x.reprt_code=k.reprt_code AND x.fs_div=k.fs_div)") + """
                           ORDER BY k.corp_code, k.bsns_year DESC""").fetchall()
     pick = {}
+    # 2026-12-06 에코프로 25.1Q·2Q: fin_raw 행이 다음 보고서의 '전기 열'로만 채워져 접수번호가 없으면 대상에서 빠짐 → fin_kpi.rcept_no(backfill_rcept가 채움)로 대체
+    rows = [dict(r, rc=r["rc_raw"] or r["rc_kpi"]) for r in rows]
+    if corp_codes and all_periods:   # --force --codes: 접수번호가 전혀 없는 행은 DART 공시목록 1콜/회사로 알아냄(fin_kpi는 갱신 안 함)
+        need = {r["corp_code"] for r in rows if not r["rc"] and r["corp_code"] in corp_codes and r["bsns_year"] >= "2023"}
+        if need:
+            from financials import resolve_rcepts
+            acc = dict(con.execute("SELECT corp_code, acc_mt FROM company").fetchall())
+            for cc in need:
+                try:
+                    found = resolve_rcepts(cc, acc.get(cc))
+                except Exception as e:  # noqa
+                    print(f"[da] {cc} 접수번호 조회 실패 {e}", flush=True); continue
+                for r in rows:
+                    if r["corp_code"] == cc and not r["rc"]:
+                        r["rc"] = found.get((r["bsns_year"], r["reprt_code"]))
     for r in rows:
         if not r["rc"] or (corp_codes and r["corp_code"] not in corp_codes):
             continue

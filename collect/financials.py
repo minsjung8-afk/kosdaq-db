@@ -880,6 +880,30 @@ import re as _re
 _RN = _re.compile(r"(사업보고서|반기보고서|분기보고서)\s*\((\d{4})\.(\d{2})\)")
 
 
+def resolve_rcepts(cc, acc_mt):
+    """DART 공시목록(정기보고서) 1콜 → {(bsns_year, reprt_code): rcept_no}. 보고서명 '(YYYY.MM)'과 결산월로 역산(정정본이 뒤에 오면 최신으로 덮음).
+    2026-12-06 da_xbrl에서도 사용(fin_kpi를 갱신하지 않고 접수번호만 알아낼 때 — ':전기' 표시는 build_site 분기 차감 판정에 쓰여 덮어쓰면 안 됨)"""
+    from common import dart_get
+    acc = int(acc_mt) if str(acc_mt or "").strip().isdigit() else 12
+    js = dart_get("list", corp_code=cc, bgn_de="20220101", end_de="20991231", pblntf_ty="A", page_count=100)
+    found = {}
+    for r in sorted(js.get("list", []), key=lambda r: r["rcept_dt"]):
+        m = _RN.search(r["report_nm"])
+        if not m:
+            continue
+        kind, yy, mm = m.group(1), int(m.group(2)), int(m.group(3))
+        if kind == "사업보고서":
+            by, rc = (yy if acc == 12 else yy - 1), "11011"
+        else:
+            by = yy if (acc == 12 or mm > acc) else yy - 1
+            qn = ((mm - acc - 1) % 12) // 3 + 1          # 결산월 기준 몇 번째 분기말인지
+            rc = {1: "11013", 2: "11012", 3: "11014"}.get(qn)
+            if not rc or (kind == "반기보고서") != (rc == "11012"):
+                continue
+        found[(str(by), rc)] = r["rcept_no"]
+    return found
+
+
 def backfill_rcept(con, corp_codes=None):
     """fin_kpi.rcept_no가 비어 있는 회사에 대해 DART 공시목록(정기보고서) 1회 호출로 접수번호 채움.
     보고서명 '(YYYY.MM)'과 결산월로 (bsns_year, reprt_code)를 역산."""
@@ -890,27 +914,11 @@ def backfill_rcept(con, corp_codes=None):
         targets = [t for t in targets if t[0] in corp_codes]
     n = 0
     for cc, acc_mt in targets:
-        acc = int(acc_mt) if str(acc_mt or "").strip().isdigit() else 12
         try:
-            js = dart_get("list", corp_code=cc, bgn_de="20220101", end_de="20991231", pblntf_ty="A", page_count=100)
+            found = resolve_rcepts(cc, acc_mt)
         except Exception as e:  # noqa
             log(con, cc, "rcept", "fail", e)
             continue
-        found = {}
-        for r in sorted(js.get("list", []), key=lambda r: r["rcept_dt"]):   # 정정본이 뒤에 오면 최신으로 덮음
-            m = _RN.search(r["report_nm"])
-            if not m:
-                continue
-            kind, yy, mm = m.group(1), int(m.group(2)), int(m.group(3))
-            if kind == "사업보고서":
-                by, rc = (yy if acc == 12 else yy - 1), "11011"
-            else:
-                by = yy if (acc == 12 or mm > acc) else yy - 1
-                qn = ((mm - acc - 1) % 12) // 3 + 1          # 결산월 기준 몇 번째 분기말인지
-                rc = {1: "11013", 2: "11012", 3: "11014"}.get(qn)
-                if not rc or (kind == "반기보고서") != (rc == "11012"):
-                    continue
-            found[(str(by), rc)] = r["rcept_no"]
         for (by, rc), rn in found.items():
             cur = con.execute("UPDATE fin_kpi SET rcept_no=? WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND rcept_no IS NULL", (rn, cc, by, rc))
             n += cur.rowcount
