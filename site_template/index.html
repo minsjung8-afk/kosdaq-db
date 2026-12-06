@@ -1006,6 +1006,22 @@ async function open(code){
     // 2026-10-27 사용자 요청: 메자닌 주석 원문 발췌(전환사채·교환사채 절 등) 삭제 — 기발행 메자닌은 위 현행 표만 표시
     h+=`</section>`;
   }
+  { // 2026-12-06 3-2-1. 일반사채·신종자본증권 (감사보고서 주석 AI 추출, audit_mezz) — 사용자 승인 후 반영. 메자닌(CB·BW·EB)과 달리 수시공시가 없어 주석에서만 잡히는 사모사채·신종자본증권의 만기·금리
+    const ab=d.audit_bonds||[], ck=d.audit_bonds_chk;
+    if(ab.length||ck){
+      const dart=r=>r&&r.rcept_no?`<a href="https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${esc(r.rcept_no)}" target="_blank" rel="noopener">감사보고서 ↗</a>`:'';
+      h+=`<section><h3>3-2-1. 일반사채 · 신종자본증권 <span style="font-weight:400;font-size:12px;opacity:.85">감사보고서 주석(사채·차입금) AI 추출</span></h3>`;
+      if(!ab.length){ h+=`<div class="src">주석상 미상환 일반사채·신종자본증권 없음 — ${dart(ck)} 점검(${esc(String(ck.at||'').slice(0,10))})${!ck.tin?' · <span style="color:var(--warn)">주석 발췌 실패(사채 절을 못 찾음) — 원문 확인 필요</span>':''}</div></section>`; }
+      else{
+        const tot=ab.reduce((a,r)=>a+((r.remndr_amt!=null?r.remndr_amt:r.face_amt)||0),0);
+        const soon=r=>r.maturity&&r.maturity<=new Date(Date.now()+365*864e5).toISOString().slice(0,10);
+        h+=`<div class="src" style="margin-bottom:4px">잔액 합계 <b>${조억W(tot)}</b>(장부가·액면 혼재, 행별 기준 표시) · 1년 내 만기 <b>${조억W(ab.filter(soon).reduce((a,r)=>a+((r.remndr_amt!=null?r.remndr_amt:r.face_amt)||0),0))}</b> · 기준 ${dart(ab[0])} · <span title="감사보고서 주석 발췌를 AI가 표로 정리한 것 — 금액·만기는 원문 확인 권장">AI 추출(${esc((ab[0].model||'').replace('claude-',''))}, ${esc(String(ab[0].at||'').slice(0,10))})</span></div>
+        <div class="twrap"><table class="fin"><tr><th>구분</th><th>명칭</th><th class="n">액면(억)</th><th class="n">잔액(억)</th><th>만기</th><th>금리</th><th>근거</th></tr>
+        ${ab.map(r=>`<tr><td>${esc(r.kind||'')}</td><td>${esc(r.name||'')}</td><td class="n">${r.face_amt!=null?억(r.face_amt):'-'}</td><td class="n">${r.remndr_amt!=null?억(r.remndr_amt):'-'}${r.basis?` <small style="color:var(--mute)">${esc(r.basis)}</small>`:''}</td><td${soon(r)?' style="color:var(--warn);font-weight:600"':''}>${esc(r.maturity||'-')}</td><td>${esc(r.rate||'-')}</td><td><small style="color:var(--mute)">${esc(r.src||'')}</small></td></tr>`).join('')}</table></div>
+        <div class="src" style="margin-top:6px;line-height:1.5">총차입금(3-1)에는 장부가로 이미 포함 · 신종자본증권은 자본 분류라 총차입금에 없음((신종포함) 지표 참조) · 메자닌(CB·BW·EB)은 3-2 표 · 사모사채는 수시공시가 없어 이 표가 유일한 만기·금리 근거</div></section>`;
+      }
+    }
+  }
   if((d.other_invest||[]).length){ const oi=d.other_invest[0]; const RN2={'11011':'사업보고서','11012':'반기보고서','11013':'1분기보고서','11014':'3분기보고서'}; const oiSrc=`${oi.bsns_year} ${RN2[oi.reprt_code||'11011']}`+(oi.rcept_no?` <a href="https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${oi.rcept_no}" target="_blank" rel="noopener" style="color:#fff;text-decoration:underline">${oi.rcept_no}</a>`:'');
     h+=`<section><h3>3-3. 타법인 출자 <span style="font-weight:400;font-size:12px;opacity:.85">기준 ${oiSrc} · 장부가 상위</span></h3><div class="twrap"><table><tr><th>출자회사</th><th>목적</th><th>최초취득</th><th class="n">지분율</th><th class="n">장부가(억)</th><th class="n">피출자사 순이익(억)</th></tr>${d.other_invest.map(r=>`<tr><td>${esc(r.name)}</td><td>${esc(r.purpose||'-')}</td><td>${esc(r.acqs_de||'-')}</td><td class="n">${pct(r.trmend_qota_rt)}</td><td class="n">${억(r.trmend_book_amt)}</td><td class="n ${r.recent_ni<0?'neg':''}">${억(r.recent_ni)}</td></tr>`).join('')}</table></div></section>`;}
   // 4 주가
