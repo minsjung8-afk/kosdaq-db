@@ -238,7 +238,8 @@ def targets(con, corp_codes=None, all_periods=False):
                                  (SELECT r.rcept_no FROM fin_raw r WHERE r.corp_code=k.corp_code AND r.bsns_year=k.bsns_year AND r.reprt_code=k.reprt_code
                                    AND r.fs_div=k.fs_div AND r.rcept_no IS NOT NULL AND r.rcept_no NOT LIKE '%:전기' LIMIT 1) rc
                           FROM fin_kpi k WHERE k.da IS NULL AND k.op_income IS NOT NULL
-                          AND NOT EXISTS (SELECT 1 FROM da_xbrl x WHERE x.corp_code=k.corp_code AND x.bsns_year=k.bsns_year AND x.reprt_code=k.reprt_code AND x.fs_div=k.fs_div)
+                          """ + ("" if (all_periods and corp_codes) else   # 2026-12-06: --force --codes 지정 시에는 이미 시도한(notag·noxbrl) 건도 다시(진단·재시도용)
+                          "AND NOT EXISTS (SELECT 1 FROM da_xbrl x WHERE x.corp_code=k.corp_code AND x.bsns_year=k.bsns_year AND x.reprt_code=k.reprt_code AND x.fs_div=k.fs_div)") + """
                           ORDER BY k.corp_code, k.bsns_year DESC""").fetchall()
     pick = {}
     for r in rows:
