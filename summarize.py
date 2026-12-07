@@ -212,8 +212,8 @@ def _usage_line(model):
 
 def _max_tokens(model):
     """2026-12-06: sonnet-5-5는 같은 프롬프트에 haiku보다 장황해 4000에서 JSON이 잘림(20사 중 17사 실패, 4회 재시도로 $9.67 낭비) → 8000"""
-    m = str(model)
-    return 8000 if ("sonnet-5-5" in m or "opus" in m) else 4000
+    # 2026-12-07: 검증-정정 루프의 정정 출력도 요약 전체(≈4,000토큰)라 haiku도 4000에서 잘림(LG·두산밥캣 정정 실패) → 전 모델 8000
+    return 8000
 
 
 def _usage_cost(model):
