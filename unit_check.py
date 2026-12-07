@@ -126,6 +126,8 @@ def _walk(o, fn):
 
 def apply(d):
     """d(회사 상세)의 AI 텍스트를 제자리에서 보정. 반환: 보정·표시 건수 목록"""
+    if d.get("currency") and d["currency"] != "KRW":
+        return []          # 2026-12-07 두산밥캣(USD 공시): DB 값이 USD라 원화 요약('매출 8조 5,512억')을 1,400배 큰 값으로 오인해 삭제하던 오탐 — 외화 공시는 대조 불가
     by, cap, nn, byy = _refs(d.get("kpi"), d.get("fin_notes"))
     log = []
     fn = lambda s: _fix_text(s, by, cap, nn, log, byy)

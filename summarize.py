@@ -307,6 +307,12 @@ def _unit_log(con, cc, js, kind="biz"):
     c = con.execute("SELECT * FROM company WHERE corp_code=?", (cc,)).fetchone()
     if not c:
         return []
+    try:   # build_site의 통화 전역(FXC/_CUR)은 사이트 빌드 때만 채워지므로 여기서 직접 조회
+        cur = con.execute("SELECT currency FROM fin_currency WHERE corp_code=?", (cc,)).fetchone()
+        if cur and cur[0] and cur[0] != "KRW":
+            return []      # 외화 공시(두산밥캣 USD)는 원화 요약과 대조 불가
+    except Exception:  # noqa
+        pass
     d = build_site.company_detail(con, dict(c))
     by, cap, nn, byy = unit_check._refs(d.get("kpi"), d.get("fin_notes"))
     log = []
