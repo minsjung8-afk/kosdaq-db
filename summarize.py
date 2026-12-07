@@ -251,12 +251,14 @@ class Halted(Exception):
 
 
 def _call(client, model, content, tries=4):
+    """content: 문자열(단일 user 메시지) 또는 messages 리스트(검증-정정 루프의 다중 턴)"""
     import time
     if HALT["on"]:
         raise Halted(HALT["why"])
+    msgs = content if isinstance(content, list) else [{"role": "user", "content": content}]
     for k in range(tries):
         try:
-            msg = client.messages.create(model=model, **_think(model), max_tokens=_max_tokens(model), messages=[{"role": "user", "content": content}])
+            msg = client.messages.create(model=model, **_think(model), max_tokens=_max_tokens(model), messages=msgs)
             try:
                 USAGE["tin"] += msg.usage.input_tokens; USAGE["tout"] += msg.usage.output_tokens
             except Exception:  # noqa
@@ -288,6 +290,72 @@ def _latest_ratings(con, include_cp=False):
     for r in rows:
         out.setdefault(r["corp_code"], dict(r))
     return out
+
+
+# ── 2026-12-07 수치 검증-정정 루프 ─────────────────────────────────────────────────────────────────────────────
+# 배경: 단위 지시(UNIT_GUARD)를 넣고 재생성해도 65사 중 16사가 계속 틀림(LG '매출 89조'=사업부문 합계표 오인, 두산밥캣 '현금성자산 1조 9,389억'=194억).
+# 모델에게 "조심하라"는 지시는 한계가 있고, 틀린 지점을 짚어 주면 고친다 → 생성 직후 unit_check(사이트 빌드와 같은 검증)를 돌려 걸린 금액을
+# 모델에 돌려주고 정정본을 받는다(최대 2회). 걸리지 않은 요약은 추가 호출 없음(비용 0). 끝까지 남는 금액은 사이트 빌드의 unit_check가 종전대로 정정·삭제.
+VERIFY_ROUNDS = 2
+
+
+def _unit_log(con, cc, js, kind="biz"):
+    """js(요약 JSON)를 사이트 빌드와 같은 단위 검증에 통과시켜 걸린 항목 목록을 돌려준다. kind: biz(사업요약) / rating(평가서 요약)"""
+    import copy
+    import build_site
+    import unit_check
+    c = con.execute("SELECT * FROM company WHERE corp_code=?", (cc,)).fetchone()
+    if not c:
+        return []
+    d = build_site.company_detail(con, dict(c))
+    by, cap, nn, byy = unit_check._refs(d.get("kpi"), d.get("fin_notes"))
+    log = []
+    unit_check._walk(copy.deepcopy(js), lambda t: unit_check._fix_text(t, by, cap, nn, log, byy))
+    return log
+
+
+def _fix_prompt(log):
+    lines = []
+    for e in log:
+        ref = " / ".join(f"{r:,}" for r in e.get("ref", [])) or "없음"
+        yr = f" {e['yr']}년" if e.get("yr") else ""
+        lines.append(f"- '{e['from']}' (문맥: …{e['ctx']}, 계정: {e['kw']}{yr}) → 이 회사의 {e['kw']} DB 값(억원): {ref} · 회사 규모 상한 {e.get('cap', 0):,}억")
+    return ("[수치 검증 결과 — 정정 필요]\n방금 출력한 요약의 아래 금액이 이 회사의 재무 수치(억원)와 자릿수·규모가 맞지 않는다. 다른 주체(그룹·자회사·시장·발주처)의 금액이거나, "
+            "사업부문 합계표·천원/백만원 단위 표를 잘못 읽었거나, 조↔억 환산 오류일 가능성이 크다.\n" + "\n".join(lines) +
+            "\n\n각 금액에 대해 원문 표를 다시 확인해 ① 올바른 억원 금액으로 고치거나 ② 원문에서 근거를 확정할 수 없으면 그 숫자를 문장에서 빼고 정성적으로 서술하라(추정값 금지). "
+            "다른 주체의 금액이면 주체를 명시하라(예: 'LG전자 연결매출'). 나머지 내용은 그대로 두고, 같은 JSON 스키마로 요약 전체를 다시 출력하라.")
+
+
+def _verify_fix(client, mid, con, cc, content, js, kind="biz", label=""):
+    """생성된 js를 검증 → 걸리면 정정 요청(최대 VERIFY_ROUNDS회). 반환 (js, 최초 걸린 수, 최종 남은 수)"""
+    try:
+        log0 = _unit_log(con, cc, js, kind)
+    except Exception as e:  # noqa
+        print(f"[verify] {cc} 검증 불가 {str(e)[:80]}", flush=True)
+        return js, -1, -1
+    if not log0:
+        return js, 0, 0
+    log = log0
+    msgs = [{"role": "user", "content": content}]
+    for rnd in range(VERIFY_ROUNDS):
+        msgs = msgs + [{"role": "assistant", "content": json.dumps(js, ensure_ascii=False)}, {"role": "user", "content": _fix_prompt(log)}]
+        try:
+            js2 = _call(client, mid, msgs)
+        except Halted:
+            raise
+        except Exception as e:  # noqa
+            print(f"[verify] {cc}{label} 정정 호출 실패 {str(e)[:80]} — 원본 유지", flush=True)
+            break
+        for k in ("_kind", "_rating", "_model"):
+            if k in js and k not in js2:
+                js2[k] = js[k]
+        js = js2
+        log = _unit_log(con, cc, js, kind)
+        if not log:
+            break
+    js["_verify"] = {"flagged": len(log0), "left": len(log), "rounds": rnd + 1}
+    print(f"[verify] {cc}{label} 단위 의심 {len(log0)}건 → 정정 {rnd + 1}회 후 {len(log)}건" + ("" if not log else f" 잔존: " + "; ".join(e["from"] for e in log[:3])), flush=True)
+    return js, len(log0), len(log)
 
 
 def run_all(corp_codes=None, model="haiku", force=False, workers=10, limit=None, renew=False, guard="", stale=False, budget=None):
@@ -342,14 +410,26 @@ def run_all(corp_codes=None, model="haiku", force=False, workers=10, limit=None,
             except Exception:  # noqa
                 pdf_txt = ""
             if len(pdf_txt) >= 500:
-                js = _call(client, mid, COMBINED_PROMPT + _guard_text(guard, con, cc) + "\n[A] 신용평가서(" + rr["agency"] + " " + rr["disc_dt"] + " " + str(rr["grade"]) + "):\n"
+                content = (COMBINED_PROMPT + _guard_text(guard, con, cc) + "\n[A] 신용평가서(" + rr["agency"] + " " + rr["disc_dt"] + " " + str(rr["grade"]) + "):\n"
                            + pdf_txt[:45000] + "\n\n[B] 사업보고서(" + str(b["bsns_year"]) + "):\n" + btxt[:35000])
+                js = _call(client, mid, content)
                 js["_kind"] = "combined"
                 js["_rating"] = {k: rr[k] for k in ("agency", "disc_dt", "grade", "file_url")}
+                js, _, _ = _verify_fix(client, mid, con_local(), cc, content, js)
                 return cc, b, js
-        js = _call(client, mid, PROMPT + _guard_text(guard, con, cc) + btxt[:MAX_CHARS])
+        content = PROMPT + _guard_text(guard, con, cc) + btxt[:MAX_CHARS]
+        js = _call(client, mid, content)
         js["_kind"] = "biz"
+        js, _, _ = _verify_fix(client, mid, con_local(), cc, content, js)
         return cc, b, js
+
+    import threading
+    _tl = threading.local()
+
+    def con_local():   # 검증용 읽기 전용 연결(스레드별) — 메인 con은 쓰기 전용으로 유지
+        if not hasattr(_tl, "con"):
+            _tl.con = connect()
+        return _tl.con
 
     n = fail = skipped = 0
     budget = DEFAULT_BUDGET if budget is None else float(budget)
@@ -538,6 +618,7 @@ def run_unlisted(corp_codes=None, model="haiku", force=False, workers=6, guard="
         js["_kind"] = "unlisted_audit"
         if rr:
             js["_rating"] = {k: rr[k] for k in ("agency", "disc_dt", "grade", "file_url")}
+        js, _, _ = _verify_fix(client, mid, con_local(), cc, content, js)
         return cc, arc, ay, ov, js
 
     import threading

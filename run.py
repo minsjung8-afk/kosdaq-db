@@ -651,7 +651,9 @@ def main():
         elif a.type == "비상장":              # 2026-10-25: 사업보고서 없는 비상장 등급사 = 신용평가서 + 감사보고서 '회사의 개요' + 재무 요약
             summarize.run_unlisted(set(ccs) if a.codes else None, model=a.model, force=a.force, budget=a.budget)
         else:
-            summarize.run_all(set(ccs) if a.codes else None, model=a.model, force=a.force, limit=a.limit, stale=a.stale, budget=a.budget)   # --budget: 실행당 달러 상한(기본 $5)   # --stale: 등급 보유사 중 요약이 낡은 것만(2026-12-05 ②)
+            # 2026-12-07: --codes + --force 는 '같은 모델이라도 무조건 다시'(renew) — 지정 회사를 다시 만들라는 뜻이므로. 전체 --force 는 종전대로 같은 모델·같은 근거면 건너뜀
+            summarize.run_all(set(ccs) if a.codes else None, model=a.model, force=a.force, limit=a.limit, stale=a.stale, budget=a.budget,
+                              renew=bool(a.codes and a.force))   # --budget: 실행당 달러 상한(기본 $5)   # --stale: 등급 보유사 중 요약이 낡은 것만(2026-12-05 ②)
     if a.job == "notes":                      # 주석 원문(차입금·우발채무·약정·담보·보증·소송·특수관계자·계열) — 최신 정기보고서, 회사당 1~2콜 (chain에서 단독 실행용; catchup의 notes 단계와 동일)
         import business
         have = {r[0] for r in con.execute("SELECT corp_code FROM notes_latest")} if con.execute("SELECT name FROM sqlite_master WHERE name='notes_latest'").fetchone() else set()
