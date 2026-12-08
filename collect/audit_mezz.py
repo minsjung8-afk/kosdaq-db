@@ -115,7 +115,8 @@ def _targets(con, codes=None, limit=None):
                             (SELECT MAX(k.total_assets) FROM fin_kpi k WHERE k.corp_code=m.corp_code) AS ta
                           FROM mezz_checked m
                           WHERE m.report_nm LIKE '정기보고서 없음%'
-                            AND NOT EXISTS (SELECT 1 FROM audit_mezz_log l WHERE l.corp_code=m.corp_code)
+                            AND NOT EXISTS (SELECT 1 FROM audit_mezz_log l WHERE l.corp_code=m.corp_code
+                                            AND NOT (l.ok=0 AND l.n_items=0 AND COALESCE(l.tin,0)=0))   -- 2026-12-08: 토큰 0 실패(12/7 API 잔액 0으로 352사, 발췌 0자)는 재시도
                           ORDER BY rated DESC, ta DESC""").fetchall()
     out = []
     for r in rows:
@@ -137,7 +138,11 @@ def _n(v):
         return None
 
 
-def run(con=None, limit=None, codes=None, workers=6, dry=False):
+def run(con=None, limit=None, codes=None, workers=6, dry=False, model=None):
+    global MODEL, PRICE_IN, PRICE_OUT
+    if model:   # 2026-12-08: run.py --model 로 모델 지정(haiku-5-5 전환 비교용). 가격표도 같이 바꿈
+        MODEL = model
+        PRICE_IN, PRICE_OUT = PRICES.get(MODEL, (3.0, 15.0))
     if not os.environ.get("ANTHROPIC_API_KEY"):
         print("[audit_mezz] ANTHROPIC_API_KEY 없음 — 건너뜀"); return 0
     import anthropic  # noqa
