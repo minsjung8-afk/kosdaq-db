@@ -571,6 +571,7 @@ def run_unlisted(corp_codes=None, model="haiku", force=False, workers=6, guard="
              AND c.corp_code NOT IN (SELECT corp_code FROM business WHERE full_z IS NOT NULL OR full_text IS NOT NULL)"""
     # 2026-12-05 catchup 실측: 28사가 매일 '근거 부족'으로 실패(DART 원문 1콜씩 헛조회) → 실패한 (회사, 감사보고서 연도)를 기록해 새 감사보고서가 올 때까지 건너뜀
     con.execute("CREATE TABLE IF NOT EXISTS unlisted_sum_skip (corp_code TEXT PRIMARY KEY, ay TEXT, reason TEXT, at TEXT)")
+    con.execute("DELETE FROM unlisted_sum_skip WHERE at LIKE '2026-12-07%'")   # 2026-12-08 일회성: 12/7 DART 한도 소진 상태에서 '근거 부족'으로 잘못 기록된 46사 해제(멱등)
     skip = {r[0]: r[1] for r in con.execute("SELECT corp_code, ay FROM unlisted_sum_skip")}
     todo = []
     for r in con.execute(q):
@@ -613,6 +614,9 @@ def run_unlisted(corp_codes=None, model="haiku", force=False, workers=6, guard="
             except Exception:  # noqa
                 extra = ""
         if len(pdf_txt) < 500 and len(ov) < 200 and len(extra) < 300:
+            import common as _cm
+            if arc and not axml and getattr(_cm, "QUOTA_HIT", False):
+                raise RuntimeError("DART 한도로 감사보고서 원문 미조회 — 내일 재시도")   # 2026-12-08: 한도 때문에 못 받은 것을 '근거 부족'으로 skip 테이블에 기록해 영구 제외하던 버그(12/7 46사)
             raise RuntimeError("근거 부족(신용평가서·회사의 개요·주요 주석 모두 없음)")
         content = (UNLISTED_PROMPT + _guard_text(guard, con_local(), cc) + (UNLISTED_RULE if len(pdf_txt) < 500 else "")
                    + ("\n[A] 신용평가서(" + rr["agency"] + " " + rr["disc_dt"] + " " + str(rr["grade"]) + "):\n" + pdf_txt[:45000] if len(pdf_txt) >= 500 else "\n[A] 신용평가서: 없음")

@@ -1082,7 +1082,8 @@ def main():
         if a.model and a.model != "sonnet":
             _os.environ["AUDIT_MEZZ_MODEL"] = {"haiku": "claude-haiku-4-5", "sonnet": "claude-sonnet-5-5", "haiku55": "claude-haiku-5-5"}.get(a.model, a.model)
         import audit_mezz
-        audit_mezz.run(con, limit=a.limit, codes=set(ccs) if a.codes else None, dry=(a.type == "audit_mezz_dry"))
+        _mm = __import__("summarize").MODELS.get(a.model, a.model) if a.model else None
+        audit_mezz.run(con, limit=a.limit, codes=set(ccs) if a.codes else None, dry=(a.type == "audit_mezz_dry"), model=_mm)   # 2026-12-08 --model haiku55 등
     elif a.job == "rawdump" and a.type == "거래소공시재스캔":   # 2026-11-19 상장유지 위험 뱃지: 최근 1년 거래소공시(pblntf_ty=I) 이벤트 보강
         import delta as _dl
         _dl.rescan_krx(days=a.limit or 365)

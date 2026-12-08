@@ -1482,6 +1482,19 @@ def _listing_risk(c, kpi, prices, ps, audit, review, events, own_eq=None):
     judges = [i["judge"] for i in items]
     own = "위험" if "red" in judges else "주의" if "amber" in judges else None
     level = "관리종목" if off["mgmt"] else ("실질심사" if off["review"] and off["review"]["status"] != "종료" else own or ("환기종목" if off["caution"] else None))
+    # 2026-12-08 서한(011370): 8/5 '관리종목지정우려(주가 1,000원 미달)' 안내 뒤 8/31 액면병합 변경상장으로 주가 3,970원 — 거래소는 해소 공시를 내지 않아 150일간 뱃지가 남음.
+    # 안내문의 사유(괄호)를 자체 점검 항목에 대응시켜 그 항목이 지금 '정상'이면 해소로 보고 뱃지에서 뺀다(official.mgmt_warn_resolved에 사유 기록). 사유를 못 읽으면 종전대로 유지.
+    w = off.get("mgmt_warn")
+    if w:
+        wt = (w.get("title") or "").replace(" ", "")
+        key = ("price" if re.search(r"주가|1,?000원|동전", wt) else "mcap" if "시가총액" in wt else "revenue" if "매출" in wt
+               else "impair" if "잠식" in wt else "pretax" if re.search(r"법인세|손실", wt) else "audit" if "감사" in wt else None)
+        cur = next((it for it in items if it["k"] == key), None) if key else None
+        merged = key == "price" and any((e.get("rcept_dt") or "") > (w.get("dt") or "") and re.search(r"병합.*변경상장|변경상장.*병합", (e.get("report_nm") or "").replace(" ", ""))
+                                        for e in events or [])
+        if cur and cur["judge"] == "ok":
+            off["mgmt_warn_resolved"] = dict(w, why=f"{cur['label']} {cur['value']} 정상" + (" · 액면병합 변경상장" if merged else ""))
+            off["mgmt_warn"] = None
     return {"official": off, "level": level, "own": own, "items": items, "trend": trend, "asof": today, "basis": basis,
             "rules": {"mcap": mc and mc["min"], "price": pr and pr["min"], "revenue": rr and rr["min"]}}
 
