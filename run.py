@@ -79,6 +79,10 @@ def init_usage(con, job):
         _usage_table(con)
         today = datetime.date.today().isoformat()
         common.BASE = con.execute("SELECT COALESCE(SUM(calls),0) FROM dart_usage WHERE dt=? AND COALESCE(run_id,'')<>?", (today, _RUN_ID)).fetchone()[0]
+        # 2026-12-09: 야간 보강(catchup·chain·da_backfill)이 8,500을 다 쓰면 아침 daily(시세·수시공시)·subst·verify까지 막히던 문제(12/9 실측) → 일일 필수 작업은 공식 한도 직전 9,800까지 허용. 보강 작업은 종전 8,500 유지
+        _env = __import__("os").environ
+        if job in ("daily", "newlist", "subst", "verify", "price") and not _env.get("DART_SOFT_CAP") and not _env.get("KOSDAQ_IN_CHAIN"):
+            common.SOFT_CAP = 9800
         def flush():                      # 병렬 수집은 워커 스레드에서 호출되므로 스레드 전용 연결을 새로 연다
             import sqlite3
             c2 = sqlite3.connect(common.DB_PATH, timeout=60)
