@@ -116,26 +116,35 @@ def _notes_text(nr, per_sec=6000, total=26000):
             continue                                   # 연결 절이 있으면 같은 제목의 별도 절은 생략(토큰 절반)
         lines = [f"## {sc.get('t', '')} [{'연결' if sc.get('fs') in (None, 'CFS') else '별도'}]"]
         if "blocks" in sc:
-            fx = False                                 # '(단위 : 천달러)' 머리행 블록 뒤의 표는 외화 → 다음 원화 단위 머리행까지 환산 안 함
+            fx, hu = False, None                       # hu: '(단위 : 천원)' 머리행에서 읽은 단위 — 파서의 블록 unit이 틀린 경우(광명산업 보증 19,500천원→0.2억)가 있어 머리행을 우선
             for b in sc["blocks"]:
                 if "p" in b:
                     lines.append(b["p"])
                     continue
-                u = b["tbl"].get("unit") or 1
+                u0 = b["tbl"].get("unit") or 1
                 rows = b["tbl"]["rows"]
                 flat = " ".join(str(x) for r in rows for x in r if x not in (None, ""))
                 um = re.search(r"단위\s*:\s*([^)]*)", flat)
                 if um:
-                    fx = bool(_FX.search(um.group(1)))
+                    ut = um.group(1)
+                    fx = bool(_FX.search(ut))
+                    hu = 1e8 if "억" in ut else 1e6 if "백만" in ut else 1e3 if "천" in ut else 1 if "원" in ut else None
+                u = hu if hu else u0
                 if fx or _FX.search(flat):             # 외화 표(머리행 상속 또는 표 안에 USD·외화 열): 환산하지 않고 원문 그대로
                     lines.append("(외화 표 — 아래 금액은 원문 단위 그대로, 억원 환산 안 함)")
                     for row in rows:
                         lines.append(" | ".join(str(x) for x in row if x not in (None, "")))
                     continue
                 for row in rows:
-                    cells = [x for x in row if x not in (None, "") and not re.search(r"단위\s*:", str(x))]
+                    cells = [x for x in row if x not in (None, "")]
                     if not cells:
-                        continue                       # '(단위 : 원)' 머리행은 환산했으니 생략(모델 혼동 방지)
+                        continue
+                    if any(re.search(r"단위\s*:", str(x)) for x in cells):
+                        lines.append("(금액 억원 환산 완료)")  # 머리행 자체는 생략, 환산 사실만 표시
+                        continue
+                    if re.search(r"가격|주당|주식\s*수|주수|단가|환율|이자율|비율|건수|인원|수량|주\)|\(주", str(cells[0])):
+                        lines.append(" | ".join(str(x) for x in cells) + "  (원문 그대로 — 금액 아님)")
+                        continue                       # 전환가격 206,200원 같은 단위 혼재 셀은 환산 안 함
                     lines.append(" | ".join(_cell(x, u) for x in cells))
         else:
             lines.append(sc.get("b", ""))
@@ -158,36 +167,45 @@ def _fin_notes_text(fn):
 
 
 _AMT = re.compile(r"(?:(\d+)\s*조\s*)?([\d,]+(?:\.\d+)?)\s*억")
+_KW = [(r"현금", ("cash",)), (r"총차입|차입금(?!.*리스)", ("borrowings",)), (r"순차입", ("net_borrowings",)), (r"영업\s*CF|영업활동\s*현금", ("cfo",)), (r"FCF|잉여현금", ("fcf",)),
+       (r"EBITDA", ("ebitda",)), (r"이자비용", ("int_exp",)), (r"매출", ("revenue",)), (r"영업이익", ("op_income",)), (r"순이익", ("net_income",)),
+       (r"자산총계|총자산|자산", ("total_assets",)), (r"부채총계|총부채|부채", ("total_liab",)), (r"자본총계|자기자본|자본", ("equity",))]
 
 
 def _kpi_refs(con, cc):
     rows = con.execute("""SELECT revenue, op_income, net_income, total_assets, total_liab, equity, borrowings, cash, cfo, fcf, ebitda, int_exp, net_borrowings
                           FROM fin_kpi WHERE corp_code=? ORDER BY bsns_year DESC, reprt_code DESC LIMIT 8""", (cc,)).fetchall()
-    refs = set()
+    refs = {}
     for r in rows:
-        for v in r:
+        for k in r.keys():
+            v = r[k]
             if v:
-                refs.add(abs(v) / 1e8)
+                refs.setdefault(k, set()).add(abs(v) / 1e8)
     return refs
 
 
 def _unit_guard(js, refs):
-    """포인트 문장의 '…억' 금액이 KPI 값의 ×10·×100·÷10·÷100 와 맞고 원값과는 안 맞으면 단위 오류로 보고 그 포인트를 뺀다(2026-12-09 표본: 삼성바이오 현금 6,860억→68.6억 등 100배 오류)."""
-    bad = []
-    keep = []
+    """포인트 문장의 '…억' 금액 중, 바로 앞(14자 이내)에 KPI 계정 이름(현금·총차입·영업CF…)이 있는 것만 그 계정의 KPI 값과 대조한다.
+    원값과는 안 맞고 ×10·×100·÷10·÷100 과만 맞으면 단위 오류 → 그 포인트 제외. (1차 가드는 모든 금액을 모든 KPI와 대조해 정상 포인트 25건을 오탐 제외 — 2026-12-09)"""
+    bad, keep = [], []
     for p in js["points"]:
         txt = f"{p['text']} {p.get('need_check') or ''}"
         hit = None
         for m in _AMT.finditer(txt):
-            v = float(m.group(2).replace(",", "")) + (float(m.group(1)) * 1e4 if m.group(1) else 0)
-            if v < 1:
+            pre = txt[max(0, m.start() - 14):m.start()]
+            fields = next((f for kw, f in _KW if re.search(kw, pre)), None)
+            if not fields:
                 continue
-            ok = any(abs(v - r) <= 0.03 * r for r in refs if r >= 1)
-            if ok:
+            rs = set().union(*(refs.get(f, set()) for f in fields))
+            rs = {r for r in rs if r >= 1}
+            if not rs:
+                continue
+            v = float(m.group(2).replace(",", "")) + (float(m.group(1)) * 1e4 if m.group(1) else 0)
+            if v < 1 or any(abs(v - r) <= 0.03 * r for r in rs):
                 continue
             for k in (100, 10, 0.1, 0.01):
-                if any(abs(v * k - r) <= 0.03 * r for r in refs if r >= 1):
-                    hit = (m.group(0), k); break
+                if any(abs(v * k - r) <= 0.03 * r for r in rs):
+                    hit = (pre.strip()[-6:] + " " + m.group(0), k); break
             if hit:
                 break
         if hit:
