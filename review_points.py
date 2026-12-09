@@ -82,7 +82,7 @@ def _cell(x, u):
 def _kpi_digest(con, cc):
     rows = con.execute("""SELECT bsns_year, reprt_code, fs_div, revenue, op_income, net_income, total_assets, total_liab, equity, borrowings, cash,
                                  cfo, fcf, ebitda, int_exp, debt_ratio, cur_ratio, nd_ebitda, net_borrowings
-                          FROM fin_kpi WHERE corp_code=? ORDER BY bsns_year DESC, reprt_code DESC, fs_div LIMIT 10""", (cc,)).fetchall()
+                          FROM fin_kpi WHERE corp_code=? ORDER BY bsns_year DESC, CASE reprt_code WHEN '11014' THEN 3 WHEN '11012' THEN 2 WHEN '11013' THEN 1 ELSE 0 END DESC, fs_div LIMIT 10""", (cc,)).fetchall()   # 3분기>반기>1분기>연간(코드 순서는 1분기 11013·반기 11012라 시간순과 다름)
     fs_pref = "CFS" if any(r["fs_div"] == "CFS" for r in rows) else "OFS"
     out, seen = [], set()
     for r in rows:
@@ -238,7 +238,7 @@ def _ensure(con):
     con.commit()
 
 
-def run(corp_codes=None, limit=None, model="haiku55", workers=4, force=False, budget=None, con=None):
+def run(corp_codes=None, limit=None, model="haiku55", workers=4, force=False, budget=None, con=None, rated=False):
     import anthropic
     import summarize
     import build_site
@@ -250,10 +250,13 @@ def run(corp_codes=None, limit=None, model="haiku55", workers=4, force=False, bu
     have = {r[0]: r[1] for r in con.execute("SELECT corp_code, rcept_no FROM review_points")}
     q = "SELECT c.corp_code, c.corp_name, c.market, n.rcept_no, n.report_nm FROM company c JOIN notes_latest n USING(corp_code)"
     rows = con.execute(q).fetchall()
+    rat = summarize._latest_ratings(con, include_cp=True) if rated else None   # --type 등급: 신용등급 보유사만(2026-12-09 1차 확대 대상 ≈831사)
     todo = []
     for r in rows:
         cc = r["corp_code"]
         if corp_codes and cc not in corp_codes:
+            continue
+        if rat is not None and cc not in rat:
             continue
         if not force and have.get(cc) == r["rcept_no"]:
             continue                                   # 같은 보고서로 이미 생성
