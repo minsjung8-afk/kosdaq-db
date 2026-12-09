@@ -597,12 +597,21 @@ window.setFocus=on=>{ if(innerWidth<=760) on=false; document.body.classList.togg
 // 2026-11-20 사용자: 전체보기 상태로 껐다 켜면 다시 전체보기로 열려 좌측 목록·헤더 없이 첫 화면 슬라이드만 보임 → 전체보기는 그 세션 안에서만 유효, 새로 열면 항상 일반 모드(저장값 복원 안 함)
 (()=>{ try{ localStorage.removeItem('kdb_focus'); }catch(e){} const off=document.getElementById('focusOff'); if(off) off.onclick=()=>setFocus(!document.body.classList.contains('focus')); })();
 document.querySelectorAll('#cho .cbtn').forEach(b=>b.onclick=()=>togglePick('#cho .cbtn',b,d=>{cho=d.ch;}));
+// 2026-12-09 사용자: 'SK에코'로 쳐도 '에스케이에코플랜트'가 나와야 함 — 한글 음차 영문 약자(에스케이→SK, 엘지→LG, 씨제이→CJ, 디비→DB …)를 회사명의 검색용 별칭으로 생성.
+// 규칙: ① 음차 음절을 가장 긴 것부터 영문자로 치환(에이치→H, 더블유→W, 에스→S, 케이→K …) ② 연속 2글자 이상 치환된 구간만 인정(‘이마트’·‘오리온’처럼 1글자는 그대로) ③ 구간 안의 ‘앤’은 &(케이티앤지→KT&G) ④ 검색은 원래 이름 + 별칭 둘 다에 대해.
+const _ROM=[['더블유','W'],['에이치','H'],['에이','A'],['비','B'],['씨','C'],['디','D'],['이','E'],['에프','F'],['지','G'],['아이','I'],['제이','J'],['케이','K'],['엘','L'],['엠','M'],['엔','N'],['오','O'],['피','P'],['큐','Q'],['알','R'],['에스','S'],['티','T'],['유','U'],['브이','V'],['엑스','X'],['와이','Y'],['제트','Z'],['앤','&']];
+function romAlias(name){ let out='', i=0, run=[], seg='', runOk=false; const flush=()=>{ const letters=run.filter(x=>x!=='&').length; out+= (runOk&&letters>=2) ? run.join('') : seg; run=[]; seg=''; };
+  while(i<name.length){ let hit=null; for(const [k,v] of _ROM){ if(name.startsWith(k,i)){ hit=[k,v]; break; } }
+    if(hit){ if(!run.length) runOk = i===0 || !/[가-힣]/.test(name[i-1]);   // ⑤ 구간은 이름 처음이나 한글이 아닌 글자(공백·괄호) 뒤에서만 시작(‘삼성바이오’의 ‘이오’ 같은 중간 치환 방지)
+      run.push(hit[1]); seg+=hit[0]; i+=hit[0].length; } else { flush(); out+=name[i]; i++; } }
+  flush(); return out===name?'':out; }
+const _aliasCache=new Map(); const aliasOf=n=>{ if(!_aliasCache.has(n)) _aliasCache.set(n, romAlias(n).toLowerCase()); return _aliasCache.get(n); };
 function applyFilter(){
   const t=$('#q').value.trim().toLowerCase();
   let l=mkt==='MANUAL'?items.filter(i=>i.manual):mkt==='WATCH'?items.filter(i=>W.has(i.code)):mkt?items.filter(i=>i.market===mkt):items;
   if(mkt==='WATCH'&&!cur){ if(!window.__wfeedOn) showWatchFeed(); } else if(mkt!=='WATCH'&&!cur&&window.__wfeedOn){ window.__wfeedOn=false; $('#main').innerHTML=INTRO; document.body.classList.remove('mdet'); }
   if(lrf) l=l.filter(i=>i.lr&&(lrf==='any'?(i.lr.m||i.lr.r||i.lr.c||i.lr.u||i.lr.w):lrf==='w'?(i.lr.u||i.lr.w):i.lr[lrf]));
-  if(t) l=l.filter(i=>(i.name+' '+i.code+' '+(i.sector||'')+' '+(i.industry||'')).toLowerCase().includes(t));
+  if(t){ const ts=t.replace(/\s+/g,''); l=l.filter(i=>(i.name+' '+i.code+' '+(i.sector||'')+' '+(i.industry||'')).toLowerCase().includes(t)||aliasOf(i.name).includes(ts)||i.name.toLowerCase().replace(/\s+/g,'').includes(ts)); }   // 별칭·공백 무시 비교(‘cj cgv’↔‘CJCGV’)
   if(cho) l=l.filter(i=>choOf(i.name)===cho);
   render(mkt==='MANUAL'?[...l].sort((a,b)=>a.manual-b.manual):sortList(l));   // 수동 추가: 추가한 순서(2026-11-02 사용자)
 }
