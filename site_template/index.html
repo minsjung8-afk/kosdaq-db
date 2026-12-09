@@ -611,9 +611,19 @@ function applyFilter(){
   let l=mkt==='MANUAL'?items.filter(i=>i.manual):mkt==='WATCH'?items.filter(i=>W.has(i.code)):mkt?items.filter(i=>i.market===mkt):items;
   if(mkt==='WATCH'&&!cur){ if(!window.__wfeedOn) showWatchFeed(); } else if(mkt!=='WATCH'&&!cur&&window.__wfeedOn){ window.__wfeedOn=false; $('#main').innerHTML=INTRO; document.body.classList.remove('mdet'); }
   if(lrf) l=l.filter(i=>i.lr&&(lrf==='any'?(i.lr.m||i.lr.r||i.lr.c||i.lr.u||i.lr.w):lrf==='w'?(i.lr.u||i.lr.w):i.lr[lrf]));
-  if(t){ const ts=t.replace(/\s+/g,''); l=l.filter(i=>(i.name+' '+i.code+' '+(i.sector||'')+' '+(i.industry||'')).toLowerCase().includes(t)||aliasOf(i.name).includes(ts)||i.name.toLowerCase().replace(/\s+/g,'').includes(ts)); }   // 별칭·공백 무시 비교(‘cj cgv’↔‘CJCGV’)
+  // 2026-12-09 사용자: 'sk' 검색에 MASK·SKD·KIOSK 같은 업종 설명문 속 글자까지 걸려 무관한 회사가 뜸 → 등급제: ① 회사명·별칭·종목코드 ② 업종 분류 ③ 업종 설명(단어 시작에서만, 영문 3자 이하 검색어는 제외). 결과는 ①→②→③ 순으로 앞에 둔다.
+  let tier=null;
+  if(t){ const ts=t.replace(/\s+/g,''); const ascii=/^[\x20-\x7e]+$/.test(t); const wb=new RegExp('(^|[^a-z0-9])'+t.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
+    tier=new Map();
+    l=l.filter(i=>{ const nm=i.name.toLowerCase(); let k=0;
+      if(nm.includes(t)||nm.replace(/\s+/g,'').includes(ts)||aliasOf(i.name).includes(ts)||String(i.code).toLowerCase().includes(t)) k=1;
+      else if((i.sector||'').toLowerCase().includes(t)) k=2;
+      else if(!(ascii&&t.length<=3) && wb.test((i.industry||'').toLowerCase())) k=3;
+      if(k) tier.set(i.code,k); return k>0; }); }
   if(cho) l=l.filter(i=>choOf(i.name)===cho);
-  render(mkt==='MANUAL'?[...l].sort((a,b)=>a.manual-b.manual):sortList(l));   // 수동 추가: 추가한 순서(2026-11-02 사용자)
+  let out=mkt==='MANUAL'?[...l].sort((a,b)=>a.manual-b.manual):sortList(l);   // 수동 추가: 추가한 순서(2026-11-02 사용자)
+  if(tier) out=[...out].sort((a,b)=>tier.get(a.code)-tier.get(b.code));          // 검색 등급 순(안정 정렬이라 등급 안에서는 기존 정렬 유지)
+  render(out);
 }
 document.querySelectorAll('.sbtn').forEach(b=>b.onclick=()=>{
   if(sortKey===b.dataset.s){sortDesc=!sortDesc;} else {sortKey=b.dataset.s;sortDesc=false;}
