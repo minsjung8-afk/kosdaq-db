@@ -30,7 +30,7 @@ PROMPT = """너는 여신전문금융회사 기업금융 심사역이다. 아래
 5. severity: red(1년 내 조치 필요·위반 가능성), amber(확인 필요·부담 증가), green(완충 요인), gray(해석 주의).
 6. 3~7건. 중요한 순서. 각 text는 2문장 이내, 첫 문장은 결론. basis에는 근거 절 제목(예: '주석 16. 사채')이나 'KPI', '규칙 알림', '공시 2026-10-10 사채 상환' 처럼 출처를 적는다.
 7. 차입·약정·우발 주석이 없거나 KPI만 있으면 points를 비우고 skipped_reason에 이유를 쓴다. 억지로 만들지 않는다.
-9. 비교주의는 연결·별도 증가율 차이가 20%p 이상이거나 분할·합병·결산기 변경·연결범위 변동이 자료에 있을 때만 쓴다. 두 시점을 비교할 때는 증가/감소 방향을 한 번만, 수치와 함께 말한다(모순 금지).
+9. 규칙 알림에 적힌 수치·연결/별도 구분은 그대로 옮긴다(연결과 별도를 바꿔 쓰지 않는다). 비교주의는 연결·별도 증가율 차이가 20%p 이상이거나 분할·합병·결산기 변경·연결범위 변동이 자료에 있을 때만 쓴다. 두 시점을 비교할 때는 증가/감소 방향을 한 번만, 수치와 함께 말한다(모순 금지).
 {fin_rule}
 8. 출력은 JSON만. 스키마:
 {"points":[{"tag":"만기","severity":"red","text":"...","basis":"주석 16. 사채","need_check":null}], "basis_report":"분기보고서 (2026.09)", "skipped_reason":null}
@@ -167,9 +167,9 @@ def _fin_notes_text(fn):
 
 
 _AMT = re.compile(r"(?:(\d+)\s*조\s*)?([\d,]+(?:\.\d+)?)\s*억")
-_KW = [(r"현금", ("cash",)), (r"총차입|차입금(?!.*리스)", ("borrowings",)), (r"순차입", ("net_borrowings",)), (r"영업\s*CF|영업활동\s*현금", ("cfo",)), (r"FCF|잉여현금", ("fcf",)),
-       (r"EBITDA", ("ebitda",)), (r"이자비용", ("int_exp",)), (r"매출", ("revenue",)), (r"영업이익", ("op_income",)), (r"순이익", ("net_income",)),
-       (r"자산총계|총자산|자산", ("total_assets",)), (r"부채총계|총부채|부채", ("total_liab",)), (r"자본총계|자기자본|자본", ("equity",))]
+_KW = [(r"(?<![가-힣])현금(?!흐름)", ("cash",)), (r"총\s*차입", ("borrowings",)), (r"순\s*차입", ("net_borrowings",)), (r"영업\s*CF|영업활동\s*현금흐름", ("cfo",)), (r"FCF|잉여현금", ("fcf",)),
+       (r"EBITDA(?!\s*대비|/)", ("ebitda",)), (r"이자비용", ("int_exp",)), (r"(?<![가-힣])매출(?!채권|원가|액\s*증가)", ("revenue",)), (r"영업이익(?!률)", ("op_income",)), (r"순이익(?!률)", ("net_income",)),
+       (r"자산총계|총자산", ("total_assets",)), (r"부채총계|총부채", ("total_liab",)), (r"자본총계|자기자본|자본금(?!융)", ("equity",))]   # 2026-12-09 3차: '단기차입금 300억'·'부채요소 4,652억'·'금융부채 342억'이 총차입·부채총계로 잡혀 정상 포인트 오탐 → 합계 계정명만
 
 
 def _kpi_refs(con, cc):
@@ -190,18 +190,19 @@ def _unit_guard(js, refs):
     bad, keep = [], []
     for p in js["points"]:
         txt = f"{p['text']} {p.get('need_check') or ''}"
-        hit = None
+        hit, prev_end = None, 0
         for m in _AMT.finditer(txt):
-            pre = txt[max(0, m.start() - 14):m.start()]
+            pre = txt[max(prev_end, m.start() - 14):m.start()]   # 직전 금액 이후 구간만(“총차입금 402억 중 345억”의 345억이 총차입으로 잡히지 않게)
+            prev_end = m.end()
             fields = next((f for kw, f in _KW if re.search(kw, pre)), None)
             if not fields:
                 continue
             rs = set().union(*(refs.get(f, set()) for f in fields))
-            rs = {r for r in rs if r >= 1}
+            rs = {r for r in rs if r >= 10}                     # 10억 미만 KPI 값은 ×100 우연 일치가 잦아 제외
             if not rs:
                 continue
             v = float(m.group(2).replace(",", "")) + (float(m.group(1)) * 1e4 if m.group(1) else 0)
-            if v < 1 or any(abs(v - r) <= 0.03 * r for r in rs):
+            if v < 10 or any(abs(v - r) <= 0.03 * r for r in rs):
                 continue
             for k in (100, 10, 0.1, 0.01):
                 if any(abs(v * k - r) <= 0.03 * r for r in rs):
