@@ -117,7 +117,7 @@ def record_usage(con, job):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("job", choices=["init", "fin", "kpi", "biz", "mezz", "price", "rating", "news", "kind", "hk", "analyze", "summarize", "profile", "site", "all", "delta", "daily", "catchup", "unlisted", "quarters", "subst", "fin_fast", "rating_fix", "da", "chain", "fin_ofs", "fin_yoy", "notes_struct", "newlist", "notes", "invest", "da_notes", "rawdump", "unlisted_add", "audit_fs", "coverage", "review", "rating_valid", "interim_doc", "filer_scan", "fin_ai", "audit_scan", "da_backfill", "da_ai", "periodic_new", "verify", "short_fy"])
+    ap.add_argument("job", choices=["init", "fin", "kpi", "biz", "mezz", "price", "rating", "news", "kind", "hk", "analyze", "summarize", "profile", "site", "all", "delta", "daily", "catchup", "unlisted", "quarters", "subst", "fin_fast", "rating_fix", "da", "chain", "fin_ofs", "fin_yoy", "notes_struct", "newlist", "notes", "invest", "da_notes", "rawdump", "unlisted_add", "audit_fs", "coverage", "review", "rating_valid", "interim_doc", "filer_scan", "fin_ai", "audit_scan", "da_backfill", "da_ai", "periodic_new", "verify", "short_fy", "review_points"])
     ap.add_argument("--limit", type=int)
     ap.add_argument("--min-equity", type=float, help="unlisted_add 감사보고서: 자본총계 하한(억원) — 2026-11-18 사용자 '3천억 이상부터 asap'")
     ap.add_argument("--year", type=int, default=__import__("datetime").date.today().year)
@@ -668,6 +668,8 @@ def main():
         print("KPI 재계산:", __import__("financials").rebuild_kpi_all(con), "건", flush=True)
     if a.job == "da_ai":                     # 2026-10-30: 규칙 파서가 못 집은 상각비를 Haiku로(예산 DA_AI_BUDGET 기본 15달러)
         __import__("da_ai").run(con, limit=a.limit, codes=set(ccs) if a.codes else None, extra_budget=a.budget)   # --budget N: 누적 예산을 넘었어도 이번 실행 N달러까지(2026-12-05 파일럿 ①)
+    if a.job == "review_points":              # 2026-12-09 시안: 주석 원문+KPI → 심사 포인트(haiku-5-5, DART 호출 없음, 실행당 상한 --budget 기본 $5)
+        __import__("review_points").run(set(ccs) if a.codes else None, limit=a.limit, model=a.model, force=a.force, budget=a.budget, con=con)
     if a.job == "da_backfill":                # 2026-10-29: 지난 연도·지난 분기 상각비 보강(EBITDA 공백) — 빈 행의 보고서 원문 1콜씩, DART만
         import notes_v2
         notes_v2.backfill(con, limit=a.limit, codes=set(ccs) if a.codes else None)

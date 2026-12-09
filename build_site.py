@@ -417,6 +417,7 @@ def company_detail(con, c):
         "mezz_events": _safe(lambda: q(con, "SELECT rcept_no, rcept_dt, kind, round, amount, shares, price, remaining, report_nm FROM mezz_event WHERE corp_code=? ORDER BY rcept_dt DESC LIMIT 30", cc)),
         "mezz_issue": _eb_target(con, c, q(con, "SELECT * FROM mezz_issue WHERE corp_code=? ORDER BY COALESCE(bddd, pymd, rcept_no) DESC", cc)),
         "audit_bonds": _safe(lambda: q(con, "SELECT rcept_no, kind, name, face_amt, remndr_amt, basis, maturity, rate, src, model, at FROM audit_mezz WHERE corp_code=? ORDER BY COALESCE(maturity,'9999'), kind, name", cc)) or [],   # 2026-12-06 3-2-1 일반사채·신종자본증권(감사보고서 주석 AI 추출)
+        "review_points": _safe(lambda: (lambda r: {**json.loads(r[0]["json"]), "rcept_no": r[0]["rcept_no"]} if r else None)(_safe_q(con, "SELECT rcept_no, json FROM review_points WHERE corp_code=?", cc))),   # 2026-12-09 심사 포인트 시안
         "audit_bonds_chk": _safe(lambda: (q(con, "SELECT rcept_no, ok, n_items, tin, at FROM audit_mezz_log WHERE corp_code=? AND rcept_no<>''", cc) or [None])[0]),
         "news": q(con, "SELECT dt, title, source, url FROM news WHERE corp_code=? ORDER BY dt DESC LIMIT 60", cc),
         "peers": _peers(con, c, ps[0] if ps else None),

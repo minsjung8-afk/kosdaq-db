@@ -1,0 +1,223 @@
+"""심사 포인트(review_points) — 2026-12-09 시안.
+주석 원문(3-1 발췌: 차입금·사채·약정·우발·담보·보증·소송·리스) + KPI + 규칙 알림(fin_notes) + 최근 공시 이벤트를 haiku-5-5에 넣어
+심사자가 먼저 볼 3~7개 포인트(만기·유동성·약정·차입성격·우발·담보보증·비교주의)를 JSON으로 뽑는다. DART 호출 없음.
+원칙: 주석·KPI에 있는 수치만(억원) · 자료에 없는 인과는 '추정' 표기 · 보고서 이후 사실은 need_check로 남김 · 근거 부족이면 생성 안 함.
+비용 차단기·단위 검증은 summarize의 것을 그대로 쓴다. 표본 10사(2026-12-09) 후 사용자 판단으로 확대."""
+import datetime
+import json
+import os
+import re
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+from common import connect  # noqa
+
+TAGS = ("만기", "유동성", "약정", "차입성격", "우발", "담보보증", "비교주의", "기타")
+SEV = ("red", "amber", "green", "gray")
+
+PROMPT = """너는 여신전문금융회사 기업금융 심사역이다. 아래 자료만으로 이 회사의 「심사 포인트」를 뽑아라.
+심사 포인트 = 여신 심사자가 재무제표 숫자 다음에 바로 확인해야 할 사실. 사업 전망·시장 지위·경쟁 같은 정성 평가는 제외한다(별도 요약에 있음).
+
+[규칙]
+1. 수치는 아래 자료(주석 표·KPI·규칙 알림·공시 목록)에 있는 것만 쓴다. 억원 단위로 환산해 쓴다(표의 '(단위: 천원/백만원)' 문구를 반드시 반영). 자료에 없는 숫자는 쓰지 않는다. 추정값 금지.
+2. 자료에 직접 쓰여 있지 않은 인과관계·배경은 문장 끝에 '(추정)'을 붙인다.
+3. 보고서 기준일 이후에 벌어졌을 수 있는 일(만기 도래분 상환 여부, 소송 결과 등)은 단정하지 말고 need_check에 확인할 내용을 적는다. 공시 목록에 관련 공시가 있으면 그 공시명·일자를 근거로 쓴다.
+4. 각 포인트는 tag 하나: 만기(1년 내 상환·차환 필요) / 유동성(현금·미사용 약정·현금창출 대비 상환 부담) / 약정(재무약정·기한이익상실 조건) / 차입성격(차입 증감의 실체, 리스·CP·단기 비중) / 우발(소송·보증·지급보증·약정 우발) / 담보보증(제공 담보·받은 보증) / 비교주의(연결·별도 차이, 결산기 변경, 분할·합병 등 비교 시 함정) / 기타.
+5. severity: red(1년 내 조치 필요·위반 가능성), amber(확인 필요·부담 증가), green(완충 요인), gray(해석 주의).
+6. 3~7건. 중요한 순서. 각 text는 2문장 이내, 첫 문장은 결론. basis에는 근거 절 제목(예: '주석 16. 사채')이나 'KPI', '규칙 알림', '공시 2026-10-10 사채 상환' 처럼 출처를 적는다.
+7. 차입·약정·우발 주석이 없거나 KPI만 있으면 points를 비우고 skipped_reason에 이유를 쓴다. 억지로 만들지 않는다.
+8. 출력은 JSON만. 스키마:
+{"points":[{"tag":"만기","severity":"red","text":"...","basis":"주석 16. 사채","need_check":null}], "basis_report":"분기보고서 (2026.09)", "skipped_reason":null}
+
+[회사] {name} ({market}) · 기준 보고서 {report_nm}
+[KPI] (억원)
+{kpi}
+[규칙 알림]
+{fin_notes}
+[최근 12개월 공시 — 보고서 이후 사실 확인용]
+{events}
+[주석 발췌 — 최신 정기보고서, 표는 행별 '|' 구분]
+{notes}
+"""
+
+
+def _eok(v):
+    return "-" if v is None else f"{v / 1e8:,.0f}"
+
+
+def _kpi_digest(con, cc):
+    rows = con.execute("""SELECT bsns_year, reprt_code, fs_div, revenue, op_income, net_income, total_assets, total_liab, equity, borrowings, cash,
+                                 cfo, fcf, ebitda, int_exp, debt_ratio, cur_ratio, nd_ebitda, net_borrowings
+                          FROM fin_kpi WHERE corp_code=? ORDER BY bsns_year DESC, reprt_code DESC, fs_div LIMIT 10""", (cc,)).fetchall()
+    fs_pref = "CFS" if any(r["fs_div"] == "CFS" for r in rows) else "OFS"
+    out, seen = [], set()
+    for r in rows:
+        if r["fs_div"] != fs_pref:
+            continue
+        key = (r["bsns_year"], r["reprt_code"])
+        if key in seen:
+            continue
+        seen.add(key)
+        lab = {"11011": "연간", "11012": "반기", "11013": "1분기", "11014": "3분기"}.get(r["reprt_code"], r["reprt_code"])
+        out.append(f"{r['bsns_year']} {lab} ({'연결' if fs_pref == 'CFS' else '별도'}): 매출 {_eok(r['revenue'])} · 영업이익 {_eok(r['op_income'])} · 순이익 {_eok(r['net_income'])} · "
+                   f"자산 {_eok(r['total_assets'])} · 부채 {_eok(r['total_liab'])} · 자본 {_eok(r['equity'])} · 총차입금 {_eok(r['borrowings'])} · 현금 {_eok(r['cash'])} · "
+                   f"순차입금 {_eok(r['net_borrowings'])} · 영업CF {_eok(r['cfo'])} · FCF {_eok(r['fcf'])} · EBITDA {_eok(r['ebitda'])} · 이자비용 {_eok(r['int_exp'])} · "
+                   f"부채비율 {r['debt_ratio'] if r['debt_ratio'] is not None else '-'}% · 유동비율 {r['cur_ratio'] if r['cur_ratio'] is not None else '-'}% · 순차입/EBITDA {r['nd_ebitda'] if r['nd_ebitda'] is not None else '-'}x")
+        if len(out) >= 4:
+            break
+    return "\n".join(out) or "(KPI 없음)"
+
+
+def _notes_text(nr, per_sec=6000, total=26000):
+    """build_site._notes_raw 결과를 프롬프트용 평문으로. 표는 행별 '|' 구분, 단위 문구 유지."""
+    if not nr or not nr.get("sections"):
+        return "", 0
+    parts, used, n = [], 0, 0
+    norm = lambda t: re.sub(r"^\d+[\.\-\d]*\s*|\s|\(연결\)|\(별도\)", "", t or "")
+    cfs_titles = {norm(sc.get("t")) for sc in nr["sections"] if sc.get("fs") in (None, "CFS")}
+    for sc in nr["sections"]:
+        if sc.get("g") == "asset" or re.search(r"비용의\s*성격별|판매비와\s*관리비", sc.get("t", "")):
+            continue                                   # 상각비 추출용 절은 심사 포인트와 무관
+        if sc.get("fs") == "OFS" and norm(sc.get("t")) in cfs_titles:
+            continue                                   # 연결 절이 있으면 같은 제목의 별도 절은 생략(토큰 절반)
+        lines = [f"## {sc.get('t', '')} [{'연결' if sc.get('fs') in (None, 'CFS') else '별도'}]"]
+        if "blocks" in sc:
+            for b in sc["blocks"]:
+                if "p" in b:
+                    lines.append(b["p"])
+                else:
+                    u = b["tbl"].get("unit") or 1
+                    if u != 1:
+                        lines.append(f"(표 단위: {'백만원' if u == 1000000 else '천원' if u == 1000 else str(u)+'원'})")
+                    for row in b["tbl"]["rows"]:
+                        lines.append(" | ".join(str(x) for x in row if x not in (None, "")))
+        else:
+            lines.append(sc.get("b", ""))
+        txt = "\n".join(lines)[:per_sec]
+        if used + len(txt) > total:
+            break
+        parts.append(txt); used += len(txt); n += 1
+    return "\n\n".join(parts), n
+
+
+def _events_text(con, cc):
+    since = (datetime.date.today() - datetime.timedelta(days=365)).strftime("%Y%m%d")
+    rows = con.execute("SELECT rcept_dt, flag, report_nm FROM disclosure_event WHERE corp_code=? AND rcept_dt>=? ORDER BY rcept_dt DESC LIMIT 25", (cc, since)).fetchall()
+    return "\n".join(f"{r['rcept_dt'][:4]}-{r['rcept_dt'][4:6]}-{r['rcept_dt'][6:8]} [{r['flag'] or ''}] {r['report_nm']}" for r in rows) or "(없음)"
+
+
+def _fin_notes_text(fn):
+    SV = {"bad": "위험", "warn": "주의", "info": "참고", "good": "양호", "fact": "현황"}
+    return "\n".join(f"[{SV.get(x.get('sev'), x.get('sev'))}] {x.get('title')}: {x.get('text')}" for x in (fn or [])) or "(없음)"
+
+
+def _validate(js):
+    pts = js.get("points") if isinstance(js, dict) else None
+    if not isinstance(pts, list):
+        raise ValueError("points 없음")
+    out = []
+    for p in pts[:7]:
+        if not isinstance(p, dict) or not p.get("text"):
+            continue
+        tag = p.get("tag") if p.get("tag") in TAGS else "기타"
+        sev = p.get("severity") if p.get("severity") in SEV else "gray"
+        out.append({"tag": tag, "severity": sev, "text": str(p["text"]).strip(), "basis": str(p.get("basis") or "").strip(),
+                    "need_check": (str(p["need_check"]).strip() or None) if p.get("need_check") else None})
+    return {"points": out, "basis_report": js.get("basis_report"), "skipped_reason": js.get("skipped_reason")}
+
+
+def _ensure(con):
+    con.execute("""CREATE TABLE IF NOT EXISTS review_points (corp_code TEXT PRIMARY KEY, rcept_no TEXT, json TEXT, model TEXT, n_sec INTEGER, tin INTEGER, tout INTEGER, at TEXT)""")
+    con.commit()
+
+
+def run(corp_codes=None, limit=None, model="haiku55", workers=4, force=False, budget=None, con=None):
+    import anthropic
+    import summarize
+    import build_site
+    mid = summarize.MODELS.get(model, model)
+    budget = float(budget) if budget is not None else min(summarize.DEFAULT_BUDGET, 5.0)
+    client = anthropic.Anthropic()
+    con = con or connect()
+    _ensure(con)
+    have = {r[0]: r[1] for r in con.execute("SELECT corp_code, rcept_no FROM review_points")}
+    q = "SELECT c.corp_code, c.corp_name, c.market, n.rcept_no, n.report_nm FROM company c JOIN notes_latest n USING(corp_code)"
+    rows = con.execute(q).fetchall()
+    todo = []
+    for r in rows:
+        cc = r["corp_code"]
+        if corp_codes and cc not in corp_codes:
+            continue
+        if not force and have.get(cc) == r["rcept_no"]:
+            continue                                   # 같은 보고서로 이미 생성
+        todo.append(dict(r))
+    if limit:
+        todo = todo[:limit]
+    print(f"[review_points] 대상 {len(todo)}사 · 모델 {mid} · 병렬 {workers} · 비용 상한 ${budget:.2f}", flush=True)
+    summarize.USAGE["tin"] = summarize.USAGE["tout"] = 0
+    lock = threading.Lock()
+    _loc = threading.local()
+
+    def con_local():
+        if not hasattr(_loc, "con"):
+            _loc.con = connect()
+        return _loc.con
+
+    stat = {"done": 0, "fail": 0, "skip": 0, "flag": 0}
+
+    def work(r):
+        cc, nm = r["corp_code"], r["corp_name"]
+        cl = con_local()
+        c = cl.execute("SELECT * FROM company WHERE corp_code=?", (cc,)).fetchone()
+        d = build_site.company_detail(cl, dict(c))
+        try:
+            import fin_notes as _fn
+            _fn.fix_ltm(d["kpi"]); fnl = _fn.build(d, dict(c))
+        except Exception:  # noqa
+            fnl = []
+        notes, nsec = _notes_text(d.get("notes_raw"))
+        if nsec == 0:
+            return cc, nm, None, "주석 없음", nsec, 0
+        prompt = PROMPT.replace("{name}", nm).replace("{market}", r["market"] or "").replace("{report_nm}", r["report_nm"] or "") \
+                       .replace("{kpi}", _kpi_digest(cl, cc)).replace("{fin_notes}", _fin_notes_text(fnl)) \
+                       .replace("{events}", _events_text(cl, cc)).replace("{notes}", notes)
+        t0 = summarize.USAGE["tin"] + summarize.USAGE["tout"]
+        js = _validate(summarize._call(client, mid, prompt))
+        log = []
+        try:
+            log = summarize._unit_log(cl, cc, js, kind="biz")
+        except Exception:  # noqa
+            pass
+        js["_unit_flags"] = len(log)
+        js["_model"] = mid; js["_at"] = datetime.datetime.now().isoformat(timespec="seconds"); js["_n_sec"] = nsec
+        return cc, nm, js, None, nsec, log
+
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        for fut in [ex.submit(work, r) for r in todo]:
+            try:
+                cc, nm, js, why, nsec, log = fut.result()
+            except summarize.Halted as e:
+                print(f"[review_points] 중단: {e}", flush=True); break
+            except Exception as e:  # noqa
+                stat["fail"] += 1; print(f"[review_points] 실패 {str(e)[:160]}", flush=True)
+                summarize._check_breaker(mid, stat["done"] + stat["fail"], stat["fail"], budget); continue
+            if js is None:
+                stat["skip"] += 1; print(f"[review_points] 건너뜀 {nm}({cc}) {why}", flush=True); continue
+            stat["done"] += 1; stat["flag"] += len(log)
+            with lock:
+                con.execute("INSERT OR REPLACE INTO review_points (corp_code, rcept_no, json, model, n_sec, tin, tout, at) VALUES (?,?,?,?,?,?,?,?)",
+                            (cc, next(r["rcept_no"] for r in todo if r["corp_code"] == cc), json.dumps(js, ensure_ascii=False), mid, nsec, None, None, js["_at"]))
+                con.commit()
+            print(f"[review_points] {nm}({cc}) 주석 {nsec}절 → 포인트 {len(js['points'])}건" + (f" · 생략: {js['skipped_reason']}" if js.get("skipped_reason") else "")
+                  + (f" · 단위 의심 {len(log)}건" if log else ""), flush=True)
+            for p in js["points"]:
+                print(f"    [{p['severity']}/{p['tag']}] {p['text']} 〔{p['basis']}〕" + (f" ⚠ {p['need_check']}" if p.get("need_check") else ""), flush=True)
+            for e in log:
+                print(f"    [unit] '{e.get('from')}' ctx …{e.get('ctx')} kw={e.get('kw')} ref={e.get('ref')}", flush=True)
+            summarize._check_breaker(mid, stat["done"] + stat["fail"], stat["fail"], budget)
+    print(f"[review_points] 완료 {stat['done']}/{len(todo)} · 실패 {stat['fail']} · 건너뜀 {stat['skip']} · 단위 의심 {stat['flag']} · {summarize._usage_line(mid)}", flush=True)
+    return stat
