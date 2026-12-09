@@ -134,7 +134,8 @@ def _notes_text(nr, per_sec=6000, total=26000):
                     hu = 1e8 if "억" in ut else 1e6 if "백만" in ut else 1e3 if "천" in ut else 1 if "원" in ut else None
                 u = hu if hu else u0
                 if fx or _FX.search(flat):             # 외화 표(머리행 상속 또는 표 안에 USD·외화 열): 환산하지 않고 원문 그대로
-                    lines.append("(외화 표 — 아래 금액은 원문 단위 그대로, 억원 환산 안 함)")
+                    uk = "억원" if u == 1e8 else "백만원" if u == 1e6 else "천원" if u == 1e3 else "원"
+                    lines.append(f"(외화 혼재 표 — 환산 안 함. 원화 열의 단위는 {uk}, 외화 열은 원문 통화. 이 표의 원화 금액을 쓸 때는 {uk}→억원으로 직접 환산하고 '(환산)'을 붙일 것)")   # 2026-12-09 BGF: 단기차입금 표가 외화 혼재라 백만원 원문이 그대로 들어가 모델이 '단위 혼재'라고 혼란
                     for row in rows:
                         lines.append(" | ".join(str(x) for x in row if x not in (None, "")))
                     continue
@@ -295,12 +296,19 @@ def _maturity_rule(con, cc, js):
         if p.get("tag") not in ("만기", "유동성"):
             continue
         dts = []
-        for m in _DATE.finditer(p["text"] + " " + (p.get("need_check") or "")):
+        for m in _DATE.finditer(p["text"]):                 # need_check의 '보고서 기준일(2026.09.30) 이후…' 같은 날짜는 만기가 아님 → 본문만
             try:
                 dts.append(datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3) or 1)))
             except ValueError:
                 pass
-        past = [d for d in dts if d <= today and d >= today - datetime.timedelta(days=400)]
+        base = re.search(r"\((\d{4})\.(\d{2})\)", js.get("basis_report") or "")   # 기준 보고서 '(2026.09)' → 그 분기말·전기말(연말)은 만기로 보지 않음
+        bad = set()
+        if base:
+            y, mo = int(base.group(1)), int(base.group(2))
+            bad = {datetime.date(y, mo, [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1]), datetime.date(y - 1, 12, 31)}
+        def _is_qend(d):                               # 분기말·연말 날짜는 거의 항상 '기준일'이지 만기가 아님
+            return d.month in (3, 6, 9, 12) and d.day >= 28
+        past = [d for d in dts if today - datetime.timedelta(days=400) <= d <= today and d not in bad and not _is_qend(d)]
         if not past:
             p["auto"] = None
             continue
