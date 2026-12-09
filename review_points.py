@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from common import connect  # noqa
 
-TAGS = ("만기", "유동성", "약정", "차입성격", "우발", "담보보증", "비교주의", "기타")
+TAGS = ("만기", "유동성", "현금흐름", "약정", "차입성격", "우발", "담보보증", "비교주의", "기타")
 SEV = ("red", "amber", "green", "gray")
 
 PROMPT = """너는 여신전문금융회사 기업금융 심사역이다. 아래 자료만으로 이 회사의 「심사 포인트」를 뽑아라.
@@ -26,9 +26,9 @@ PROMPT = """너는 여신전문금융회사 기업금융 심사역이다. 아래
 1. 수치는 아래 자료(주석 표·KPI·규칙 알림·공시 목록)에 있는 것만 쓴다. 주석 표와 KPI의 금액은 이미 억원으로 환산되어 '…억'으로 적혀 있다 — 그 숫자를 그대로 옮기고 다시 환산하지 않는다. '(외화 표)'로 표시된 표의 숫자는 원문 통화 그대로이며 억원으로 바꾸지 않는다. 자료에 없는 숫자는 쓰지 않는다. 추정값 금지.
 2. 자료에 직접 쓰여 있지 않은 인과관계·배경은 문장 끝에 '(추정)'을 붙인다.
 3. 보고서 기준일 이후에 벌어졌을 수 있는 일(만기 도래분 상환 여부, 소송 결과 등)은 단정하지 말고 need_check에 확인할 내용을 적는다. 공시 목록에 관련 공시가 있으면 그 공시명·일자를 근거로 쓴다.
-4. 각 포인트는 tag 하나: 만기(1년 내 상환·차환 필요) / 유동성(현금·미사용 약정·현금창출 대비 상환 부담) / 약정(재무약정·기한이익상실 조건) / 차입성격(차입 증감의 실체, 리스·CP·단기 비중) / 우발(소송·보증·지급보증·약정 우발) / 담보보증(제공 담보·받은 보증) / 비교주의(연결·별도 차이, 결산기 변경, 분할·합병 등 비교 시 함정) / 기타.
+4. 각 포인트는 tag 하나: 만기(1년 내 상환·차환 필요) / 유동성(현금·미사용 약정 대비 상환 부담) / 현금흐름(영업활동현금흐름(OCF)·FCF의 최근 3개 기간 추이와 방향, Capex·운전자본이 현금을 얼마나 먹는지, OCF로 1년 내 상환분을 몇 년에 갚는지 — 금융업이 아니면 반드시 1건 포함, KPI 수치 인용) / 약정(재무약정·기한이익상실 조건) / 차입성격(차입 증감의 실체, 리스·CP·단기 비중) / 우발(소송·보증·지급보증·약정 우발) / 담보보증(제공 담보·받은 보증) / 비교주의(연결·별도 차이, 결산기 변경, 분할·합병 등 비교 시 함정) / 기타.
 5. severity: red(1년 내 조치 필요·위반 가능성), amber(확인 필요·부담 증가), green(완충 요인), gray(해석 주의).
-6. 3~7건. 중요한 순서. 각 text는 2문장 이내, 첫 문장은 결론. basis에는 근거 절 제목(예: '주석 16. 사채')이나 'KPI', '규칙 알림', '공시 2026-10-10 사채 상환' 처럼 출처를 적는다.
+6. 3~7건(현금흐름 1건 포함). 중요한 순서. 각 text는 2문장 이내, 첫 문장은 결론. basis에는 근거 절 제목(예: '주석 16. 사채')이나 'KPI', '규칙 알림', '공시 2026-10-10 사채 상환' 처럼 출처를 적는다.
 7. 차입·약정·우발 주석이 없거나 KPI만 있으면 points를 비우고 skipped_reason에 이유를 쓴다. 억지로 만들지 않는다.
 9. 규칙 알림에 적힌 수치·연결/별도 구분은 그대로 옮긴다(연결과 별도를 바꿔 쓰지 않는다). 비교주의는 연결·별도 증가율 차이가 20%p 이상이거나 분할·합병·결산기 변경·연결범위 변동이 자료에 있을 때만 쓴다. 두 시점을 비교할 때는 증가/감소 방향을 한 번만, 수치와 함께 말한다(모순 금지).
 {fin_rule}
@@ -81,7 +81,7 @@ def _cell(x, u):
 
 def _kpi_digest(con, cc):
     rows = con.execute("""SELECT bsns_year, reprt_code, fs_div, revenue, op_income, net_income, total_assets, total_liab, equity, borrowings, cash,
-                                 cfo, fcf, ebitda, int_exp, debt_ratio, cur_ratio, nd_ebitda, net_borrowings
+                                 cfo, fcf, ebitda, int_exp, debt_ratio, cur_ratio, nd_ebitda, net_borrowings, capex, nwc, cur_liab
                           FROM fin_kpi WHERE corp_code=? ORDER BY bsns_year DESC, CASE reprt_code WHEN '11014' THEN 3 WHEN '11012' THEN 2 WHEN '11013' THEN 1 ELSE 0 END DESC, fs_div LIMIT 10""", (cc,)).fetchall()   # 3분기>반기>1분기>연간(코드 순서는 1분기 11013·반기 11012라 시간순과 다름)
     fs_pref = "CFS" if any(r["fs_div"] == "CFS" for r in rows) else "OFS"
     out, seen = [], set()
@@ -95,10 +95,13 @@ def _kpi_digest(con, cc):
         lab = {"11011": "연간", "11012": "반기", "11013": "1분기", "11014": "3분기"}.get(r["reprt_code"], r["reprt_code"])
         out.append(f"{r['bsns_year']} {lab} ({'연결' if fs_pref == 'CFS' else '별도'}): 매출 {_eok(r['revenue'])} · 영업이익 {_eok(r['op_income'])} · 순이익 {_eok(r['net_income'])} · "
                    f"자산 {_eok(r['total_assets'])} · 부채 {_eok(r['total_liab'])} · 자본 {_eok(r['equity'])} · 총차입금 {_eok(r['borrowings'])} · 현금 {_eok(r['cash'])} · "
-                   f"순차입금 {_eok(r['net_borrowings'])} · 영업CF {_eok(r['cfo'])} · FCF {_eok(r['fcf'])} · EBITDA {_eok(r['ebitda'])} · 이자비용 {_eok(r['int_exp'])} · "
+                   f"순차입금 {_eok(r['net_borrowings'])} · 영업CF(OCF) {_eok(r['cfo'])} · Capex {_eok(r['capex'])} · FCF {_eok(r['fcf'])} · 순운전자본 {_eok(r['nwc'])} · 유동부채 {_eok(r['cur_liab'])} · EBITDA {_eok(r['ebitda'])} · 이자비용 {_eok(r['int_exp'])} · "
                    f"부채비율 {r['debt_ratio'] if r['debt_ratio'] is not None else '-'}% · 유동비율 {r['cur_ratio'] if r['cur_ratio'] is not None else '-'}% · 순차입/EBITDA {r['nd_ebitda'] if r['nd_ebitda'] is not None else '-'}x")
         if len(out) >= 4:
             break
+    hist = con.execute("SELECT bsns_year, cfo, fcf, capex, ebitda FROM fin_kpi WHERE corp_code=? AND reprt_code='11011' AND fs_div=? ORDER BY bsns_year DESC LIMIT 4", (cc, fs_pref)).fetchall()
+    if hist:
+        out.append("연간 현금흐름 추이: " + " / ".join(f"{h['bsns_year']} OCF {_eok(h['cfo'])}·Capex {_eok(h['capex'])}·FCF {_eok(h['fcf'])}·EBITDA {_eok(h['ebitda'])}" for h in reversed(hist)))
     return "\n".join(out) or "(KPI 없음)"
 
 
@@ -167,13 +170,13 @@ def _fin_notes_text(fn):
 
 
 _AMT = re.compile(r"(?:(\d+)\s*조\s*)?([\d,]+(?:\.\d+)?)\s*억")
-_KW = [(r"(?<![가-힣])현금(?!흐름)", ("cash",)), (r"총\s*차입", ("borrowings",)), (r"순\s*차입", ("net_borrowings",)), (r"영업\s*CF|영업활동\s*현금흐름", ("cfo",)), (r"FCF|잉여현금", ("fcf",)),
+_KW = [(r"(?<![가-힣])현금(?!흐름)", ("cash",)), (r"총\s*차입", ("borrowings",)), (r"순\s*차입", ("net_borrowings",)), (r"영업\s*CF|영업활동\s*현금흐름", ("cfo",)), (r"FCF|잉여현금", ("fcf",)), (r"Capex|설비투자", ("capex",)),
        (r"EBITDA(?!\s*대비|/)", ("ebitda",)), (r"이자비용", ("int_exp",)), (r"(?<![가-힣])매출(?!채권|원가|액\s*증가)", ("revenue",)), (r"영업이익(?!률)", ("op_income",)), (r"순이익(?!률)", ("net_income",)),
        (r"자산총계|총자산", ("total_assets",)), (r"부채총계|총부채", ("total_liab",)), (r"자본총계|자기자본|자본금(?!융)", ("equity",))]   # 2026-12-09 3차: '단기차입금 300억'·'부채요소 4,652억'·'금융부채 342억'이 총차입·부채총계로 잡혀 정상 포인트 오탐 → 합계 계정명만
 
 
 def _kpi_refs(con, cc):
-    rows = con.execute("""SELECT revenue, op_income, net_income, total_assets, total_liab, equity, borrowings, cash, cfo, fcf, ebitda, int_exp, net_borrowings
+    rows = con.execute("""SELECT revenue, op_income, net_income, total_assets, total_liab, equity, borrowings, cash, cfo, fcf, ebitda, int_exp, net_borrowings, capex
                           FROM fin_kpi WHERE corp_code=? ORDER BY bsns_year DESC, reprt_code DESC LIMIT 8""", (cc,)).fetchall()
     refs = {}
     for r in rows:
@@ -233,6 +236,109 @@ def _validate(js):
     return {"points": out, "basis_report": js.get("basis_report"), "skipped_reason": js.get("skipped_reason")}
 
 
+def _inputs(con, c):
+    """프롬프트 입력(환산된 주석·KPI·규칙 알림·공시)을 한 번에 — run과 verify가 같은 자료를 쓴다."""
+    import build_site
+    cc = c["corp_code"]
+    d = build_site.company_detail(con, dict(c))
+    try:
+        import fin_notes as _fn
+        _fn.fix_ltm(d["kpi"]); fnl = _fn.build(d, dict(c))
+    except Exception:  # noqa
+        fnl = []
+    notes, nsec = _notes_text(d.get("notes_raw"))
+    return {"notes": notes, "n_sec": nsec, "kpi": _kpi_digest(con, cc), "fin_notes": _fin_notes_text(fnl), "events": _events_text(con, cc)}
+
+
+_SRC_NUM = re.compile(r"(?:(\d+)\s*조\s*)?([\d,]+(?:\.\d+)?)\s*억")
+
+
+def _nums_in(text):
+    out = set()
+    for m in _SRC_NUM.finditer(text):
+        try:
+            out.add(round(float(m.group(2).replace(",", "")) + (float(m.group(1)) * 1e4 if m.group(1) else 0), 1))
+        except ValueError:
+            pass
+    return out
+
+
+def _ground(js, inp):
+    """③ 포인트에 적힌 모든 '…억' 금액이 입력 자료(환산 주석·KPI·규칙 알림·공시)에 실제로 있는지. 없는 금액은 p['unverified']에 남겨 화면에서 주황 표시(합산·차감처럼 정당한 계산값도 섞이므로 제외하지는 않음).
+    2026-12-09: 신뢰성 구조 — 'AI는 문장만, 사실 확인은 코드'."""
+    src = _nums_in(inp["notes"] + "\n" + inp["kpi"] + "\n" + inp["fin_notes"] + "\n" + inp["events"])
+    tot = unv = 0
+    for p in js["points"]:
+        bad = []
+        for m in _SRC_NUM.finditer(p["text"]):
+            v = round(float(m.group(2).replace(",", "")) + (float(m.group(1)) * 1e4 if m.group(1) else 0), 1)
+            if v < 1:
+                continue
+            tot += 1
+            ok = any(abs(v - r) <= max(0.6, 0.006 * r) for r in src)      # 반올림(0.5억)·0.6% 허용
+            if not ok:
+                bad.append(m.group(0).strip()); unv += 1
+        p["unverified"] = bad or None
+    js["_amt_total"], js["_amt_unverified"] = tot, unv
+    return unv
+
+
+_DATE = re.compile(r"(20\d{2})[.\-년]\s*(\d{1,2})[.\-월]\s*(\d{1,2})?")
+
+
+def _maturity_rule(con, cc, js):
+    """④ 만기 태그 포인트에 적힌 날짜가 오늘 이전이면 그 날짜 -45일~오늘 사이 사채·차입 관련 수시공시를 찾아 p['auto']에 붙인다(AI가 알 수 없는 보고서 이후 사실을 코드가 보강)."""
+    today = datetime.date.today()
+    for p in js["points"]:
+        if p.get("tag") not in ("만기", "유동성"):
+            continue
+        dts = []
+        for m in _DATE.finditer(p["text"] + " " + (p.get("need_check") or "")):
+            try:
+                dts.append(datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3) or 1)))
+            except ValueError:
+                pass
+        past = [d for d in dts if d <= today and d >= today - datetime.timedelta(days=400)]
+        if not past:
+            p["auto"] = None
+            continue
+        d0 = (min(past) - datetime.timedelta(days=45)).strftime("%Y%m%d")
+        rows = con.execute("""SELECT rcept_dt, report_nm FROM disclosure_event WHERE corp_code=? AND rcept_dt>=? AND
+                              (report_nm LIKE '%사채%' OR report_nm LIKE '%상환%' OR report_nm LIKE '%차입%' OR report_nm LIKE '%기업어음%' OR report_nm LIKE '%자금%')
+                              ORDER BY rcept_dt DESC LIMIT 4""", (cc, d0)).fetchall()
+        if rows:
+            p["auto"] = "만기 경과(" + min(past).strftime("%Y-%m-%d") + ") 이후 관련 공시: " + " · ".join(f"{r['rcept_dt'][:4]}-{r['rcept_dt'][4:6]}-{r['rcept_dt'][6:8]} {r['report_nm']}" for r in rows)
+        else:
+            p["auto"] = "만기 경과(" + min(past).strftime("%Y-%m-%d") + ") — 수시공시 목록에 사채·차입 관련 공시 없음(DART 원문 확인 필요)"
+
+
+def verify(con=None, corp_codes=None):
+    """저장된 심사 포인트에 ③·④를 사후 적용(AI 호출 없음). run.py: review_points --type 검증"""
+    con = con or connect()
+    _ensure(con)
+    rows = con.execute("SELECT corp_code, json FROM review_points").fetchall()
+    n = unv = tot = auto = 0
+    for r in rows:
+        cc = r["corp_code"]
+        if corp_codes and cc not in corp_codes:
+            continue
+        c = con.execute("SELECT * FROM company WHERE corp_code=?", (cc,)).fetchone()
+        if not c:
+            continue
+        js = json.loads(r["json"])
+        inp = _inputs(con, dict(c))
+        unv += _ground(js, inp); tot += js["_amt_total"]
+        _maturity_rule(con, cc, js)
+        auto += sum(1 for p in js["points"] if p.get("auto"))
+        con.execute("UPDATE review_points SET json=? WHERE corp_code=?", (json.dumps(js, ensure_ascii=False), cc))
+        n += 1
+        if n % 100 == 0:
+            con.commit(); print(f"[review_points.verify] {n}사 …", flush=True)
+    con.commit()
+    print(f"[review_points.verify] {n}사 · 금액 {tot}건 중 자료에서 못 찾음 {unv}건({(unv / tot * 100) if tot else 0:.1f}%) · 만기 경과 자동 대조 {auto}건", flush=True)
+    return n
+
+
 def _ensure(con):
     con.execute("""CREATE TABLE IF NOT EXISTS review_points (corp_code TEXT PRIMARY KEY, rcept_no TEXT, json TEXT, model TEXT, n_sec INTEGER, tin INTEGER, tout INTEGER, at TEXT)""")
     con.commit()
@@ -279,19 +385,12 @@ def run(corp_codes=None, limit=None, model="haiku55", workers=4, force=False, bu
         cc, nm = r["corp_code"], r["corp_name"]
         cl = con_local()
         c = cl.execute("SELECT * FROM company WHERE corp_code=?", (cc,)).fetchone()
-        d = build_site.company_detail(cl, dict(c))
-        try:
-            import fin_notes as _fn
-            _fn.fix_ltm(d["kpi"]); fnl = _fn.build(d, dict(c))
-        except Exception:  # noqa
-            fnl = []
-        notes, nsec = _notes_text(d.get("notes_raw"))
-        if nsec == 0:
-            return cc, nm, None, "주석 없음", nsec, 0
+        inp = _inputs(cl, dict(c))
+        if inp["n_sec"] == 0:
+            return cc, nm, None, "주석 없음", 0, 0
+        nsec = inp["n_sec"]
         prompt = PROMPT.replace("{name}", nm).replace("{market}", r["market"] or "").replace("{report_nm}", r["report_nm"] or "").replace("{fin_rule}", FIN_RULE if _is_fin(dict(c)) else "") \
-                       .replace("{kpi}", _kpi_digest(cl, cc)).replace("{fin_notes}", _fin_notes_text(fnl)) \
-                       .replace("{events}", _events_text(cl, cc)).replace("{notes}", notes)
-        t0 = summarize.USAGE["tin"] + summarize.USAGE["tout"]
+                       .replace("{kpi}", inp["kpi"]).replace("{fin_notes}", inp["fin_notes"]).replace("{events}", inp["events"]).replace("{notes}", inp["notes"])
         js = _validate(summarize._call(client, mid, prompt))
         dropped = _unit_guard(js, _kpi_refs(cl, cc))
         log = []
@@ -301,6 +400,8 @@ def run(corp_codes=None, limit=None, model="haiku55", workers=4, force=False, bu
             pass
         js["_unit_flags"] = len(log)
         js["_model"] = mid; js["_at"] = datetime.datetime.now().isoformat(timespec="seconds"); js["_n_sec"] = nsec
+        _ground(js, inp)                               # ③ 전수 수치 대조
+        _maturity_rule(cl, cc, js)                     # ④ 만기 경과분 공시 대조
         return cc, nm, js, None, nsec, log
 
     with ThreadPoolExecutor(max_workers=workers) as ex:
