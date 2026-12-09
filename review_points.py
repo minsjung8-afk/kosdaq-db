@@ -23,30 +23,60 @@ PROMPT = """너는 여신전문금융회사 기업금융 심사역이다. 아래
 심사 포인트 = 여신 심사자가 재무제표 숫자 다음에 바로 확인해야 할 사실. 사업 전망·시장 지위·경쟁 같은 정성 평가는 제외한다(별도 요약에 있음).
 
 [규칙]
-1. 수치는 아래 자료(주석 표·KPI·규칙 알림·공시 목록)에 있는 것만 쓴다. 억원 단위로 환산해 쓴다(표의 '(단위: 천원/백만원)' 문구를 반드시 반영). 자료에 없는 숫자는 쓰지 않는다. 추정값 금지.
+1. 수치는 아래 자료(주석 표·KPI·규칙 알림·공시 목록)에 있는 것만 쓴다. 주석 표와 KPI의 금액은 이미 억원으로 환산되어 '…억'으로 적혀 있다 — 그 숫자를 그대로 옮기고 다시 환산하지 않는다. '(외화 표)'로 표시된 표의 숫자는 원문 통화 그대로이며 억원으로 바꾸지 않는다. 자료에 없는 숫자는 쓰지 않는다. 추정값 금지.
 2. 자료에 직접 쓰여 있지 않은 인과관계·배경은 문장 끝에 '(추정)'을 붙인다.
 3. 보고서 기준일 이후에 벌어졌을 수 있는 일(만기 도래분 상환 여부, 소송 결과 등)은 단정하지 말고 need_check에 확인할 내용을 적는다. 공시 목록에 관련 공시가 있으면 그 공시명·일자를 근거로 쓴다.
 4. 각 포인트는 tag 하나: 만기(1년 내 상환·차환 필요) / 유동성(현금·미사용 약정·현금창출 대비 상환 부담) / 약정(재무약정·기한이익상실 조건) / 차입성격(차입 증감의 실체, 리스·CP·단기 비중) / 우발(소송·보증·지급보증·약정 우발) / 담보보증(제공 담보·받은 보증) / 비교주의(연결·별도 차이, 결산기 변경, 분할·합병 등 비교 시 함정) / 기타.
 5. severity: red(1년 내 조치 필요·위반 가능성), amber(확인 필요·부담 증가), green(완충 요인), gray(해석 주의).
 6. 3~7건. 중요한 순서. 각 text는 2문장 이내, 첫 문장은 결론. basis에는 근거 절 제목(예: '주석 16. 사채')이나 'KPI', '규칙 알림', '공시 2026-10-10 사채 상환' 처럼 출처를 적는다.
 7. 차입·약정·우발 주석이 없거나 KPI만 있으면 points를 비우고 skipped_reason에 이유를 쓴다. 억지로 만들지 않는다.
+9. 비교주의는 연결·별도 증가율 차이가 20%p 이상이거나 분할·합병·결산기 변경·연결범위 변동이 자료에 있을 때만 쓴다. 두 시점을 비교할 때는 증가/감소 방향을 한 번만, 수치와 함께 말한다(모순 금지).
+{fin_rule}
 8. 출력은 JSON만. 스키마:
 {"points":[{"tag":"만기","severity":"red","text":"...","basis":"주석 16. 사채","need_check":null}], "basis_report":"분기보고서 (2026.09)", "skipped_reason":null}
 
 [회사] {name} ({market}) · 기준 보고서 {report_nm}
-[KPI] (억원)
+[KPI] (억원 환산 완료)
 {kpi}
 [규칙 알림]
 {fin_notes}
 [최근 12개월 공시 — 보고서 이후 사실 확인용]
 {events}
-[주석 발췌 — 최신 정기보고서, 표는 행별 '|' 구분]
+[주석 발췌 — 최신 정기보고서, 표는 행별 '|' 구분, 금액은 억원으로 환산 완료('억' 접미사). 날짜·비율·건수는 원문 그대로]
 {notes}
 """
 
 
+FIN_RULE = ("10. 이 회사는 금융업(은행·캐피탈·카드·증권·보험·저축은행)이다. 영업활동현금흐름 음수와 낮은 유동비율은 대출·리스 자산 증가에 따른 정상 현상이므로 유동성·상환능력 판단 근거로 쓰지 않는다. "
+            "대신 차입 만기구조, 조달원 다변화(회사채·CP·ABS·은행), 미사용 한도, 연체·건전성 관련 주석을 본다. 순차입금/EBITDA도 금융업에는 의미가 없으니 쓰지 않는다.")
+
+
+def _is_fin(c):
+    code = str(c.get("induty_code") or "")
+    nm = c.get("corp_name") or ""
+    return code[:2] in ("64", "65", "66") or bool(re.search(r"캐피탈|은행|카드|증권|보험|저축은행|금융|파이낸", nm))
+
+
 def _eok(v):
-    return "-" if v is None else f"{v / 1e8:,.0f}"
+    return "-" if v is None else f"{v / 1e8:,.0f}억"
+
+
+_NUM = re.compile(r"^\(?-?\d{1,3}(,\d{3})+(\.\d+)?\)?$|^\(?-?\d{5,}(\.\d+)?\)?$")   # 콤마 숫자 또는 5자리 이상 — 금액 후보(연도 4자리·비율 제외)
+_FX = re.compile(r"달러|USD|EUR|JPY|CNY|외화|\$|천달러|백만달러")
+
+
+def _cell(x, u):
+    """표 셀 → 억원 환산 문자열. 금액 후보가 아니면 원문 그대로."""
+    t = str(x).strip()
+    if not _NUM.match(t):
+        return t
+    neg = t.startswith("(") or t.startswith("-")
+    v = float(t.strip("()-").replace(",", "")) * u / 1e8
+    if neg:
+        v = -v
+    a = abs(v)
+    s = f"{v:,.1f}" if a < 10 else f"{v:,.0f}"
+    return s + "억"
 
 
 def _kpi_digest(con, cc):
@@ -86,15 +116,27 @@ def _notes_text(nr, per_sec=6000, total=26000):
             continue                                   # 연결 절이 있으면 같은 제목의 별도 절은 생략(토큰 절반)
         lines = [f"## {sc.get('t', '')} [{'연결' if sc.get('fs') in (None, 'CFS') else '별도'}]"]
         if "blocks" in sc:
+            fx = False                                 # '(단위 : 천달러)' 머리행 블록 뒤의 표는 외화 → 다음 원화 단위 머리행까지 환산 안 함
             for b in sc["blocks"]:
                 if "p" in b:
                     lines.append(b["p"])
-                else:
-                    u = b["tbl"].get("unit") or 1
-                    if u != 1:
-                        lines.append(f"(표 단위: {'백만원' if u == 1000000 else '천원' if u == 1000 else str(u)+'원'})")
-                    for row in b["tbl"]["rows"]:
+                    continue
+                u = b["tbl"].get("unit") or 1
+                rows = b["tbl"]["rows"]
+                flat = " ".join(str(x) for r in rows for x in r if x not in (None, ""))
+                um = re.search(r"단위\s*:\s*([^)]*)", flat)
+                if um:
+                    fx = bool(_FX.search(um.group(1)))
+                if fx or _FX.search(flat):             # 외화 표(머리행 상속 또는 표 안에 USD·외화 열): 환산하지 않고 원문 그대로
+                    lines.append("(외화 표 — 아래 금액은 원문 단위 그대로, 억원 환산 안 함)")
+                    for row in rows:
                         lines.append(" | ".join(str(x) for x in row if x not in (None, "")))
+                    continue
+                for row in rows:
+                    cells = [x for x in row if x not in (None, "") and not re.search(r"단위\s*:", str(x))]
+                    if not cells:
+                        continue                       # '(단위 : 원)' 머리행은 환산했으니 생략(모델 혼동 방지)
+                    lines.append(" | ".join(_cell(x, u) for x in cells))
         else:
             lines.append(sc.get("b", ""))
         txt = "\n".join(lines)[:per_sec]
@@ -113,6 +155,48 @@ def _events_text(con, cc):
 def _fin_notes_text(fn):
     SV = {"bad": "위험", "warn": "주의", "info": "참고", "good": "양호", "fact": "현황"}
     return "\n".join(f"[{SV.get(x.get('sev'), x.get('sev'))}] {x.get('title')}: {x.get('text')}" for x in (fn or [])) or "(없음)"
+
+
+_AMT = re.compile(r"(?:(\d+)\s*조\s*)?([\d,]+(?:\.\d+)?)\s*억")
+
+
+def _kpi_refs(con, cc):
+    rows = con.execute("""SELECT revenue, op_income, net_income, total_assets, total_liab, equity, borrowings, cash, cfo, fcf, ebitda, int_exp, net_borrowings
+                          FROM fin_kpi WHERE corp_code=? ORDER BY bsns_year DESC, reprt_code DESC LIMIT 8""", (cc,)).fetchall()
+    refs = set()
+    for r in rows:
+        for v in r:
+            if v:
+                refs.add(abs(v) / 1e8)
+    return refs
+
+
+def _unit_guard(js, refs):
+    """포인트 문장의 '…억' 금액이 KPI 값의 ×10·×100·÷10·÷100 와 맞고 원값과는 안 맞으면 단위 오류로 보고 그 포인트를 뺀다(2026-12-09 표본: 삼성바이오 현금 6,860억→68.6억 등 100배 오류)."""
+    bad = []
+    keep = []
+    for p in js["points"]:
+        txt = f"{p['text']} {p.get('need_check') or ''}"
+        hit = None
+        for m in _AMT.finditer(txt):
+            v = float(m.group(2).replace(",", "")) + (float(m.group(1)) * 1e4 if m.group(1) else 0)
+            if v < 1:
+                continue
+            ok = any(abs(v - r) <= 0.03 * r for r in refs if r >= 1)
+            if ok:
+                continue
+            for k in (100, 10, 0.1, 0.01):
+                if any(abs(v * k - r) <= 0.03 * r for r in refs if r >= 1):
+                    hit = (m.group(0), k); break
+            if hit:
+                break
+        if hit:
+            bad.append({"tag": p["tag"], "amt": hit[0], "scale": hit[1], "text": p["text"][:80]})
+        else:
+            keep.append(p)
+    js["points"] = keep
+    js["_unit_dropped"] = bad
+    return bad
 
 
 def _validate(js):
@@ -182,11 +266,12 @@ def run(corp_codes=None, limit=None, model="haiku55", workers=4, force=False, bu
         notes, nsec = _notes_text(d.get("notes_raw"))
         if nsec == 0:
             return cc, nm, None, "주석 없음", nsec, 0
-        prompt = PROMPT.replace("{name}", nm).replace("{market}", r["market"] or "").replace("{report_nm}", r["report_nm"] or "") \
+        prompt = PROMPT.replace("{name}", nm).replace("{market}", r["market"] or "").replace("{report_nm}", r["report_nm"] or "").replace("{fin_rule}", FIN_RULE if _is_fin(dict(c)) else "") \
                        .replace("{kpi}", _kpi_digest(cl, cc)).replace("{fin_notes}", _fin_notes_text(fnl)) \
                        .replace("{events}", _events_text(cl, cc)).replace("{notes}", notes)
         t0 = summarize.USAGE["tin"] + summarize.USAGE["tout"]
         js = _validate(summarize._call(client, mid, prompt))
+        dropped = _unit_guard(js, _kpi_refs(cl, cc))
         log = []
         try:
             log = summarize._unit_log(cl, cc, js, kind="biz")
@@ -213,7 +298,9 @@ def run(corp_codes=None, limit=None, model="haiku55", workers=4, force=False, bu
                             (cc, next(r["rcept_no"] for r in todo if r["corp_code"] == cc), json.dumps(js, ensure_ascii=False), mid, nsec, None, None, js["_at"]))
                 con.commit()
             print(f"[review_points] {nm}({cc}) 주석 {nsec}절 → 포인트 {len(js['points'])}건" + (f" · 생략: {js['skipped_reason']}" if js.get("skipped_reason") else "")
-                  + (f" · 단위 의심 {len(log)}건" if log else ""), flush=True)
+                  + (f" · 단위 의심 {len(log)}건" if log else "") + (f" · 단위 오류로 제외 {len(js.get('_unit_dropped') or [])}건" if js.get("_unit_dropped") else ""), flush=True)
+            for e in js.get("_unit_dropped") or []:
+                print(f"    [drop/{e['tag']}] {e['amt']} (KPI의 ×{e['scale']:g}) — {e['text']}", flush=True)
             for p in js["points"]:
                 print(f"    [{p['severity']}/{p['tag']}] {p['text']} 〔{p['basis']}〕" + (f" ⚠ {p['need_check']}" if p.get("need_check") else ""), flush=True)
             for e in log:
