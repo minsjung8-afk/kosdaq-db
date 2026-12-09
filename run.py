@@ -72,12 +72,17 @@ def _usage_table(con):
         con.commit()
 
 
+def _kst_today():
+    import datetime as _d
+    return (_d.datetime.now(_d.timezone.utc) + _d.timedelta(hours=9)).date().isoformat()
+
+
 def init_usage(con, job):
     """2026-11-30: 시작 시 오늘 누적을 common.BASE에 넣고(자체 상한 8,500 판단용), 100콜마다 중간 기록 콜백 등록 — 강제 종료된 run의 호출도 누적에 잡히게."""
     import common, datetime
     try:
         _usage_table(con)
-        today = datetime.date.today().isoformat()
+        today = _kst_today()                     # 2026-12-10: 러너는 UTC라 00:00~09:00 KST 사이에 전날 누적(8,655)을 그대로 읽어 자체 상한에 걸림(12/10 00:00 체인 46사 전부 '한도' 실패) → DART 한도 기준인 KST 날짜로
         common.BASE = con.execute("SELECT COALESCE(SUM(calls),0) FROM dart_usage WHERE dt=? AND COALESCE(run_id,'')<>?", (today, _RUN_ID)).fetchone()[0]
         # 2026-12-09: 야간 보강(catchup·chain·da_backfill)이 8,500을 다 쓰면 아침 daily(시세·수시공시)·subst·verify까지 막히던 문제(12/9 실측) → 일일 필수 작업은 공식 한도 직전 9,800까지 허용. 보강 작업은 종전 8,500 유지
         _env = __import__("os").environ
@@ -103,7 +108,7 @@ def record_usage(con, job):
     import common, datetime
     try:
         _usage_table(con)
-        today = datetime.date.today().isoformat()
+        today = _kst_today()
         if common.CALLS:
             con.execute("DELETE FROM dart_usage WHERE dt=? AND run_id=?", (today, _RUN_ID))
             con.execute("INSERT INTO dart_usage (dt, job, calls, finished_at, run_id) VALUES (?,?,?,?,?)",
