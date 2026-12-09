@@ -612,6 +612,7 @@ def main():
                  ("short_fy", lambda: __import__("short_fy").run(None, con=con)),              # 3·6개월 결산 리츠: 새 정기보고서만 파싱해 누적 칸 갱신
                  ("kpi", lambda: print("KPI 재계산:", financials.rebuild_kpi_all(con), "건")),                       # 8분기·LTM용 분기 손익(주요계정 1콜/보고서), 한도까지
                  ("notes", lambda: business.run_notes(con, (lambda _d: [c for c in xcs if c not in _d])(done_notes(con)), limit=400)),   # 2026-12-05 실측: 3분기 보고서 뒤 2,946사가 대상이 돼 800사/53분에서 200분 상한 → da_backfill·da_direct·da_ai 미실행. 밤 400사(약 25분)씩 나눠 뒤 단계에 시간을 남김   # 주석(차입금·우발채무·특수관계자) — 최신 정기보고서(분기 우선) 원문만, 회사당 2콜, 한도까지
+                 ("review_points", lambda: __import__("review_points").run(None, model="haiku55", budget=2, con=con, rated=True)),   # 2026-12-09 사용자 '알아서': 등급 보유사 중 새 정기보고서(notes_latest 갱신)·미생성분만 심사 포인트 재생성(하루 수 사, ≈$0.05) — notes 단계 뒤
                  ("invest", lambda: business.refresh_other_investments(con, _rotate((lambda _d: [c for c in xcs if c not in _d])(done_invest_latest(con)), 500), a.year - 1)),   # 타법인 출자 — 최신 분기보고서 기준으로 갱신. 2026-12-06: 출자 없는 회사는 완료 표시가 안 돼 매일 3,292사 전부 재시도(1,200사/47분)→200분 상한에 걸려 da_backfill 이하가 영영 안 돎 → 하루 500사, 날짜로 구간 회전
                  ("audit_add", lambda: _audit_add_guarded()),   # 2026-11-13: 새 정기보고서 처리(periodic)보다 뒤, 과거 보강(da_backfill)보다 앞 — 한도를 백필이 다 쓰기 전에. 2026-11-23: 일일 핵심 단계 뒤로
                  ("da_backfill", lambda: __import__("notes_v2").backfill(con, limit=4500, budget_sec=_budget(90 * 60))),   # 2026-10-29 사용자 지시 "EBITDA가 급선무": 지난 연도·분기 상각비 공백 보강을 야간 수집의 맨 앞에(한도 약 9,000콜) — 공백이 다 찰 때까지 다른 보강 단계보다 우선
@@ -672,7 +673,8 @@ def main():
         if a.type == "검증":                  # 저장분에 수치 대조·만기 공시 규칙만 사후 적용(AI 0)
             __import__("review_points").verify(con, set(ccs) if a.codes else None)
         else:
-            __import__("review_points").run(set(ccs) if a.codes else None, limit=a.limit, model=a.model, force=a.force, budget=a.budget, con=con, rated=(a.type == "등급"))   # --type 등급: 등급 보유사만
+            __import__("review_points").run(set(ccs) if a.codes else None, limit=a.limit, model=a.model, force=a.force, budget=a.budget, con=con, rated=(a.type == "등급"),
+                                            markets=(set(a.market) if "--market" in sys.argv else None))   # --type 등급: 등급 보유사만 · --market을 명시했을 때만 시장 필터(기본값은 비상장 포함 전체)
     if a.job == "da_backfill":                # 2026-10-29: 지난 연도·지난 분기 상각비 보강(EBITDA 공백) — 빈 행의 보고서 원문 1콜씩, DART만
         import notes_v2
         notes_v2.backfill(con, limit=a.limit, codes=set(ccs) if a.codes else None)

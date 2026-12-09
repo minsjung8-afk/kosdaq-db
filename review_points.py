@@ -307,7 +307,8 @@ def _maturity_rule(con, cc, js):
         d0 = (min(past) - datetime.timedelta(days=45)).strftime("%Y%m%d")
         rows = con.execute("""SELECT rcept_dt, report_nm FROM disclosure_event WHERE corp_code=? AND rcept_dt>=? AND
                               (report_nm LIKE '%사채%' OR report_nm LIKE '%상환%' OR report_nm LIKE '%차입%' OR report_nm LIKE '%기업어음%' OR report_nm LIKE '%자금%')
-                              ORDER BY rcept_dt DESC LIMIT 4""", (cc, d0)).fetchall()
+                              AND report_nm NOT LIKE '%유상증자%' AND report_nm NOT LIKE '%주식관련사채%' AND report_nm NOT LIKE '%전환청구%' AND report_nm NOT LIKE '%신주인수권행사%'
+                              ORDER BY rcept_dt DESC LIMIT 4""", (cc, d0)).fetchall()   # 2026-12-09 삼성바이오: '유상증자또는주식관련사채등의발행결과'가 사채 상환 공시로 잡힘 → 증자·전환 관련 제외
         if rows:
             p["auto"] = "만기 경과(" + min(past).strftime("%Y-%m-%d") + ") 이후 관련 공시: " + " · ".join(f"{r['rcept_dt'][:4]}-{r['rcept_dt'][4:6]}-{r['rcept_dt'][6:8]} {r['report_nm']}" for r in rows)
         else:
@@ -346,7 +347,7 @@ def _ensure(con):
     con.commit()
 
 
-def run(corp_codes=None, limit=None, model="haiku55", workers=4, force=False, budget=None, con=None, rated=False):
+def run(corp_codes=None, limit=None, model="haiku55", workers=4, force=False, budget=None, con=None, rated=False, markets=None):
     import anthropic
     import summarize
     import build_site
@@ -356,7 +357,7 @@ def run(corp_codes=None, limit=None, model="haiku55", workers=4, force=False, bu
     con = con or connect()
     _ensure(con)
     have = {r[0]: (r[1], '"_amt_total"' in (r[2] or "")) for r in con.execute("SELECT corp_code, rcept_no, json FROM review_points")}   # (보고서, 신뢰성 구조(③④) 적용 여부)
-    q = "SELECT c.corp_code, c.corp_name, c.market, n.rcept_no, n.report_nm FROM company c JOIN notes_latest n USING(corp_code)"
+    q = "SELECT c.corp_code, c.corp_name, c.market, n.rcept_no, n.report_nm FROM company c JOIN notes_latest n USING(corp_code) ORDER BY CASE c.market WHEN 'KOSPI' THEN 0 WHEN 'KOSDAQ' THEN 1 WHEN 'KONEX' THEN 2 ELSE 3 END, c.corp_name"   # --limit 분할 실행 시 상장사부터
     rows = con.execute(q).fetchall()
     rat = summarize._latest_ratings(con, include_cp=True) if rated else None   # --type 등급: 신용등급 보유사만(2026-12-09 1차 확대 대상 ≈831사)
     todo = []
@@ -366,6 +367,8 @@ def run(corp_codes=None, limit=None, model="haiku55", workers=4, force=False, bu
             continue
         if rat is not None and cc not in rat:
             continue
+        if markets and (r["market"] or "") not in markets:
+            continue                                   # --market KOSPI KOSDAQ: 상장사만(비등급 확대 1차, 2026-12-09)
         if not force and have.get(cc) == (r["rcept_no"], True):
             continue                                   # 같은 보고서로 이미 생성(구 스키마 행은 다시 생성)
         todo.append(dict(r))
