@@ -169,7 +169,7 @@ def _fin_notes_text(fn):
     return "\n".join(f"[{SV.get(x.get('sev'), x.get('sev'))}] {x.get('title')}: {x.get('text')}" for x in (fn or [])) or "(없음)"
 
 
-_AMT = re.compile(r"(?:(\d+)\s*조\s*)?([\d,]+(?:\.\d+)?)\s*억")
+_AMT = re.compile(r"(?:(\d+)\s*조\s*)?(\d[\d,]*(?:\.\d+)?)\s*억")   # 숫자로 시작(',억' 같은 빈 매치로 float('') 실패 8건 — 2026-12-09)
 _KW = [(r"(?<![가-힣])현금(?!흐름)", ("cash",)), (r"총\s*차입", ("borrowings",)), (r"순\s*차입", ("net_borrowings",)), (r"영업\s*CF|영업활동\s*현금흐름", ("cfo",)), (r"FCF|잉여현금", ("fcf",)), (r"Capex|설비투자", ("capex",)),
        (r"EBITDA(?!\s*대비|/)", ("ebitda",)), (r"이자비용", ("int_exp",)), (r"(?<![가-힣])매출(?!채권|원가|액\s*증가)", ("revenue",)), (r"영업이익(?!률)", ("op_income",)), (r"순이익(?!률)", ("net_income",)),
        (r"자산총계|총자산", ("total_assets",)), (r"부채총계|총부채", ("total_liab",)), (r"자본총계|자기자본|자본금(?!융)", ("equity",))]   # 2026-12-09 3차: '단기차입금 300억'·'부채요소 4,652억'·'금융부채 342억'이 총차입·부채총계로 잡혀 정상 포인트 오탐 → 합계 계정명만
@@ -177,7 +177,7 @@ _KW = [(r"(?<![가-힣])현금(?!흐름)", ("cash",)), (r"총\s*차입", ("borro
 
 def _kpi_refs(con, cc):
     rows = con.execute("""SELECT revenue, op_income, net_income, total_assets, total_liab, equity, borrowings, cash, cfo, fcf, ebitda, int_exp, net_borrowings, capex
-                          FROM fin_kpi WHERE corp_code=? ORDER BY bsns_year DESC, reprt_code DESC LIMIT 8""", (cc,)).fetchall()
+                          FROM fin_kpi WHERE corp_code=?""", (cc,)).fetchall()        # 전 기간(연간 추이 4년이 프롬프트에 들어가므로 LIMIT 없음)
     refs = {}
     for r in rows:
         for k in r.keys():
@@ -187,7 +187,7 @@ def _kpi_refs(con, cc):
     return refs
 
 
-def _unit_guard(js, refs):
+def _unit_guard(js, refs, src=None):
     """포인트 문장의 '…억' 금액 중, 바로 앞(14자 이내)에 KPI 계정 이름(현금·총차입·영업CF…)이 있는 것만 그 계정의 KPI 값과 대조한다.
     원값과는 안 맞고 ×10·×100·÷10·÷100 과만 맞으면 단위 오류 → 그 포인트 제외. (1차 가드는 모든 금액을 모든 KPI와 대조해 정상 포인트 25건을 오탐 제외 — 2026-12-09)"""
     bad, keep = [], []
@@ -207,6 +207,8 @@ def _unit_guard(js, refs):
             v = float(m.group(2).replace(",", "")) + (float(m.group(1)) * 1e4 if m.group(1) else 0)
             if v < 10 or any(abs(v - r) <= 0.03 * r for r in rs):
                 continue
+            if src and any(abs(v - r) <= max(0.6, 0.006 * r) for r in src):
+                continue                                   # 입력 자료에 그대로 있는 금액은 단위 오류가 아님(2023 OCF 5,371억이 ×0.1 우연 일치로 빠지던 오탐)
             for k in (100, 10, 0.1, 0.01):
                 if any(abs(v * k - r) <= 0.03 * r for r in rs):
                     hit = (pre.strip()[-6:] + " " + m.group(0), k); break
@@ -250,7 +252,7 @@ def _inputs(con, c):
     return {"notes": notes, "n_sec": nsec, "kpi": _kpi_digest(con, cc), "fin_notes": _fin_notes_text(fnl), "events": _events_text(con, cc)}
 
 
-_SRC_NUM = re.compile(r"(?:(\d+)\s*조\s*)?([\d,]+(?:\.\d+)?)\s*억")
+_SRC_NUM = re.compile(r"(?:(\d+)\s*조\s*)?(\d[\d,]*(?:\.\d+)?)\s*억")
 
 
 def _nums_in(text):
@@ -353,7 +355,7 @@ def run(corp_codes=None, limit=None, model="haiku55", workers=4, force=False, bu
     client = anthropic.Anthropic()
     con = con or connect()
     _ensure(con)
-    have = {r[0]: r[1] for r in con.execute("SELECT corp_code, rcept_no FROM review_points")}
+    have = {r[0]: (r[1], '"_amt_total"' in (r[2] or "")) for r in con.execute("SELECT corp_code, rcept_no, json FROM review_points")}   # (보고서, 신뢰성 구조(③④) 적용 여부)
     q = "SELECT c.corp_code, c.corp_name, c.market, n.rcept_no, n.report_nm FROM company c JOIN notes_latest n USING(corp_code)"
     rows = con.execute(q).fetchall()
     rat = summarize._latest_ratings(con, include_cp=True) if rated else None   # --type 등급: 신용등급 보유사만(2026-12-09 1차 확대 대상 ≈831사)
@@ -364,8 +366,8 @@ def run(corp_codes=None, limit=None, model="haiku55", workers=4, force=False, bu
             continue
         if rat is not None and cc not in rat:
             continue
-        if not force and have.get(cc) == r["rcept_no"]:
-            continue                                   # 같은 보고서로 이미 생성
+        if not force and have.get(cc) == (r["rcept_no"], True):
+            continue                                   # 같은 보고서로 이미 생성(구 스키마 행은 다시 생성)
         todo.append(dict(r))
     if limit:
         todo = todo[:limit]
@@ -382,6 +384,14 @@ def run(corp_codes=None, limit=None, model="haiku55", workers=4, force=False, bu
     stat = {"done": 0, "fail": 0, "skip": 0, "flag": 0}
 
     def work(r):
+        try:
+            return _work(r)
+        except summarize.Halted:
+            raise
+        except Exception as e:  # noqa
+            raise RuntimeError(f"{r['corp_name']}({r['corp_code']}) {type(e).__name__}: {e}") from e
+
+    def _work(r):
         cc, nm = r["corp_code"], r["corp_name"]
         cl = con_local()
         c = cl.execute("SELECT * FROM company WHERE corp_code=?", (cc,)).fetchone()
@@ -392,7 +402,8 @@ def run(corp_codes=None, limit=None, model="haiku55", workers=4, force=False, bu
         prompt = PROMPT.replace("{name}", nm).replace("{market}", r["market"] or "").replace("{report_nm}", r["report_nm"] or "").replace("{fin_rule}", FIN_RULE if _is_fin(dict(c)) else "") \
                        .replace("{kpi}", inp["kpi"]).replace("{fin_notes}", inp["fin_notes"]).replace("{events}", inp["events"]).replace("{notes}", inp["notes"])
         js = _validate(summarize._call(client, mid, prompt))
-        dropped = _unit_guard(js, _kpi_refs(cl, cc))
+        src_nums = _nums_in(inp["notes"] + "\n" + inp["kpi"] + "\n" + inp["fin_notes"] + "\n" + inp["events"])
+        dropped = _unit_guard(js, _kpi_refs(cl, cc), src_nums)
         log = []
         try:
             log = summarize._unit_log(cl, cc, js, kind="biz")
@@ -411,7 +422,7 @@ def run(corp_codes=None, limit=None, model="haiku55", workers=4, force=False, bu
             except summarize.Halted as e:
                 print(f"[review_points] 중단: {e}", flush=True); break
             except Exception as e:  # noqa
-                stat["fail"] += 1; print(f"[review_points] 실패 {str(e)[:160]}", flush=True)
+                stat["fail"] += 1; print(f"[review_points] 실패 {type(e).__name__}: {str(e)[:160]}", flush=True)
                 summarize._check_breaker(mid, stat["done"] + stat["fail"], stat["fail"], budget); continue
             if js is None:
                 stat["skip"] += 1; print(f"[review_points] 건너뜀 {nm}({cc}) {why}", flush=True); continue
