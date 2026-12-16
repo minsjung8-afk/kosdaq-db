@@ -114,9 +114,7 @@ def run(corp_codes=None, con=None, dry=False):
                     g, snip = extract(txt)
                 except Exception:  # noqa
                     continue
-                if not g:
-                    g, snip = notch_up(txt, gr)
-                    method = "노칭" if g else None
+                # 2026-12-16 사용자: 노칭 역산(notch_up)은 쓰지 않기로 — 평가서에 등급 자체가 적힌 경우만 저장
                 if g:
                     break
                 if not ctx:                              # 못 찾으면 관련 낱말 주변을 로그로(문구 패턴 보완용)
