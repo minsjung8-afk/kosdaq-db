@@ -864,7 +864,7 @@ def _cls(r):
     ① 기업신용평가 → issuer ② 신종자본·후순위·조건부자본 → sub(선순위보다 낮게 매겨지는 노칭 등급) ③ CP·전단채 → short
     ④ 그 밖의 사채(회사채·금융채·파생결합사채) → senior ⑤ 나머지 → other"""
     t = r.get("target_type") or ""
-    if "기업신용평가" in t:
+    if "기업신용평가" in t or "보험금지급능력" in t:   # 2026-12-16 사용자(생명·화재보험사 등재): 보험사의 본등급은 보험금지급능력평가(IFSR) — 후순위·신종 등급이 뱃지에 오르던 문제
         return "issuer"
     if _SHORT_RE.search(t):
         return "short"
