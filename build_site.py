@@ -29,7 +29,7 @@ def _safe_q(con, sql, *a):
 def _dividend(con, cc, ps):
     """2026-12-16 사용자 '최근 1년 배당금 → 현 주가 기준 배당률': collect/dividend.py의 TTM 주당 현금배당금(보통주) ÷ 최신 종가.
     주가가 매일 바뀌므로 배당률은 빌드 때 계산(저장값 아님)."""
-    r = _safe_q(con, "SELECT basis, ttm_dps, fy, fy_dps, ytd_dps, prev_ytd_dps, yld_disc, payout, note FROM dividend WHERE corp_code=?", cc)
+    r = _safe_q(con, "SELECT basis, ttm_dps, fy, fy_dps, yld_disc, payout, note, detail, window FROM dividend WHERE corp_code=? AND ver='2'", cc)   # 12-17 재설계(배당결정 공시 기준)분만
     if not r:
         return None
     r = dict(r[0])
