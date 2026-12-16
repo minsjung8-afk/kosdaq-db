@@ -29,7 +29,8 @@ def _safe_q(con, sql, *a):
 def _with_ifsr(con, cc, rows):
     """2026-12-16 보험사 본등급: 금감원에 보험금지급능력평가가 따로 공시되지 않는 보험사(코리안리·ABL생명 등)는 신종·후순위 평가서 본문에 적힌
     보험금지급능력 등급(collect/ifsr.py가 원문 문구와 함께 저장)을 '보험금지급능력평가(평가서 기재)' 행으로 더한다 — 대표 등급(issuer) 후보가 됨"""
-    extra = _safe_q(con, """SELECT agency, '보험금지급능력평가(평가서 기재)' AS target_type, '평가서 기재' AS eval_kind, disc_dt, grade, NULL AS watch, outlook,
+    extra = _safe_q(con, """SELECT agency, CASE WHEN method='노칭' THEN '보험금지급능력평가(평가서 노칭 기재로 산출)' ELSE '보험금지급능력평가(평가서 기재)' END AS target_type,
+                              '평가서 기재' AS eval_kind, disc_dt, grade, NULL AS watch, outlook,
                               src_url AS file_url, NULL AS valid_to, snip FROM rating_ifsr WHERE corp_code=?""", cc)
     if not extra:
         return rows
