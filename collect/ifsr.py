@@ -27,6 +27,28 @@ INS_RE = r"생명|손해보험|화재|재보험|보증보험|해상보험|라이
 def ensure(con):
     con.execute("""CREATE TABLE IF NOT EXISTS rating_ifsr (src_url TEXT PRIMARY KEY, corp_code TEXT, agency TEXT, disc_dt TEXT,
                    grade TEXT, outlook TEXT, snip TEXT, fetched_at TEXT)""")
+    if "method" not in [r[1] for r in con.execute("PRAGMA table_info(rating_ifsr)")]:
+        con.execute("ALTER TABLE rating_ifsr ADD COLUMN method TEXT")   # 기재(등급 문구) / 노칭(평가서가 밝힌 'IFSR 대비 N notch down' + 그 평가서의 등급)
+
+
+_GL = ["AAA", "AA+", "AA", "AA-", "A+", "A", "A-", "BBB+", "BBB", "BBB-", "BB+", "BB", "BB-", "B+", "B", "B-", "CCC", "CC", "C", "D"]
+# 2026-12-16 첫 실행: 한신평 신종·후순위 평가서는 IFSR 등급 자체 대신 '보험금지급능력평가 신용등급 대비 2notch down'을 적는다(코리안리 신종 AA, ABL 후순위 A+)
+NOTCH = re.compile(r"보험금지급능력(?:평가)?(?:신용)?등급(?:\(IFSR\))?대비(\d)\s*(?:notch|노치)(?:down|하향|낮)")
+
+
+def notch_up(text, grade):
+    """평가서가 밝힌 노칭 폭으로 본등급 계산 — 평가사 자신의 기재(IFSR 대비 N notch down)와 그 평가서의 등급만 사용. → (등급, 문구) | (None, None)"""
+    t = re.sub(r"\s+", "", text or "")
+    ns = {int(m.group(1)) for m in NOTCH.finditer(t)}
+    g = (grade or "").strip().split(" ")[0]
+    if len(ns) != 1 or g not in _GL:
+        return None, None
+    n = ns.pop()
+    i = _GL.index(g) - n
+    if i < 0 or n > 3:
+        return None, None
+    m = NOTCH.search(t)
+    return _GL[i], f"{g} + {n}notch | " + t[max(0, m.start() - 20): m.end() + 10]
 
 
 def extract(text):
@@ -84,6 +106,7 @@ def run(corp_codes=None, con=None, dry=False):
             if data[:4] != b"%PDF":
                 raise RuntimeError("PDF 아님")
             g = snip = None
+            method = "기재"
             ctx, tlen = [], 0
             for name, fn in rating_valid._pdf_texts(data, pages=8):
                 try:
@@ -91,6 +114,9 @@ def run(corp_codes=None, con=None, dry=False):
                     g, snip = extract(txt)
                 except Exception:  # noqa
                     continue
+                if not g:
+                    g, snip = notch_up(txt, gr)
+                    method = "노칭" if g else None
                 if g:
                     break
                 if not ctx:                              # 못 찾으면 관련 낱말 주변을 로그로(문구 패턴 보완용)
@@ -99,10 +125,10 @@ def run(corp_codes=None, con=None, dry=False):
                     ctx = [t2[max(0, m.start() - 25): m.end() + 25] for m in re.finditer(r"지급능력|IFSR|FinancialStrength|본등급|선순위|기업신용", t2)][:4]
             if not g:
                 snip = f"[{tlen}자] " + " ‖ ".join(ctx) if ctx or tlen else "(글자 없음 — 그림 PDF?)"
-            print(f"  {nm} · {ag} {dt} {tt} {gr} → 본등급 {g or '못 찾음'} | {(snip or '-')[:400]}", flush=True)
+            print(f"  {nm} · {ag} {dt} {tt} {gr} → 본등급 {g or '못 찾음'}{'(노칭)' if g and method == '노칭' else ''} | {(snip or '-')[:400]}", flush=True)
             if g and not dry:
-                con.execute("INSERT OR REPLACE INTO rating_ifsr (src_url, corp_code, agency, disc_dt, grade, outlook, snip, fetched_at) VALUES (?,?,?,?,?,?,?,?)",
-                            (url, cc, ag, dt, g, ol, snip, now()))
+                con.execute("INSERT OR REPLACE INTO rating_ifsr (src_url, corp_code, agency, disc_dt, grade, outlook, snip, fetched_at, method) VALUES (?,?,?,?,?,?,?,?,?)",
+                            (url, cc, ag, dt, g, ol, snip, now(), method))
             got += bool(g)
         except Exception as e:  # noqa
             print(f"  {nm} · {ag} {dt} 실패: {e}", flush=True)
