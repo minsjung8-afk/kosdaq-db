@@ -70,18 +70,19 @@ def _clean(xml):
 
 
 def parse_decision(xml):
-    """현금ㆍ현물배당결정 공시 본문 → {kind, dps(보통주 1주당 현금), rec(배당기준일 YYYY-MM-DD)} | None"""
+    """현금ㆍ현물배당결정 공시 본문 → {kind, dps(보통주 1주당 현금), rec(배당기준일 YYYY-MM-DD)} | None
+    정정공시는 앞에 정정 전·후 표가 오고 뒤에 정정 후 본문 전체가 붙으므로 마지막 값을 쓴다."""
     t = _clean(xml)
-    m = re.search(r"1\s*주당\s*배당금\s*\(?원\)?\s*보통\s*주식\s*([\d,]+(?:\.\d+)?|-)", t)
-    d = re.search(r"배당\s*기준일\s*(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})", t)
-    if not m or not d:
+    ms = list(re.finditer(r"1\s*주당\s*배당금\s*\(?원\)?\s*보통\s*주식\s*([\d,]+(?:\.\d+)?|-)", t))
+    ds = list(re.finditer(r"배당\s*기준일\s*(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})", t))
+    if not ms or not ds:
         return None
-    kind = (re.search(r"배당\s*구분\s*(결산배당|분기배당|중간배당|기타)", t) or [None, None])[1]
-    typ = (re.search(r"배당\s*종류\s*(현금배당|현물배당|주식배당)", t) or [None, ""])[1]
+    m, d = ms[-1], ds[-1]
+    ks = re.findall(r"배당\s*구분\s*(결산배당|분기배당|중간배당|기타)", t)
+    typ = (re.findall(r"배당\s*종류\s*(현금배당|현물배당|주식배당)", t) or [""])[-1]
     if typ in ("현물배당", "주식배당"):
         return None
-    dps = _num(m.group(1)) or 0.0
-    return dict(kind=kind, dps=dps, rec=f"{d.group(1)}-{int(d.group(2)):02d}-{int(d.group(3)):02d}")
+    return dict(kind=ks[-1] if ks else None, dps=_num(m.group(1)) or 0.0, rec=f"{d.group(1)}-{int(d.group(2)):02d}-{int(d.group(3)):02d}")
 
 
 def decisions(cc, bgn, end):
@@ -91,28 +92,35 @@ def decisions(cc, bgn, end):
     while page <= 5:
         js = dart_get("list", corp_code=cc, bgn_de=bgn.replace("-", ""), end_de=end.replace("-", ""), pblntf_ty="I", page_no=page, page_count=100)
         lst = js.get("list") or []
-        out += [r for r in lst if _DEC_RE.search(r.get("report_nm") or "")]
+        out += [r for r in lst if _DEC_RE.search(r.get("report_nm") or "") and "자회사" not in (r.get("report_nm") or "")]   # 자회사 배당(신한은행→신한지주 등) 제외
         if page >= int(js.get("total_page") or 1):
             break
         page += 1
     by = {}
-    for r in sorted(out, key=lambda r: r["rcept_no"]):           # 오래된 것 → 최신(정정)이 덮어씀
+    for r in sorted(out, key=lambda r: r["rcept_no"]):           # 오래된 것 → 최신(정정)이 덮어씀, 귀속 분기는 최초 결의일로
         try:
             p = parse_decision(fetch_document_xml(r["rcept_no"]))
         except Exception:  # noqa
             p = None
-        if p:
-            p["rcept_no"], p["rcept_dt"], p["nm"] = r["rcept_no"], r.get("rcept_dt"), r.get("report_nm")
-            p["period"] = period_of(p["rcept_dt"])
-            by[(p["period"], p["kind"])] = p
+        if not p:
+            continue
+        key = (p["rec"], p["kind"])
+        first = by.get(key, {}).get("first_dt") or r.get("rcept_dt")
+        p.update(rcept_no=r["rcept_no"], rcept_dt=r.get("rcept_dt"), nm=r.get("report_nm"), first_dt=first)
+        p["period"] = period_of(first, p["kind"])
+        by[key] = p
     return sorted(by.values(), key=lambda p: p["period"])
 
 
-def period_of(rcept_dt):
-    """배당결정이 귀속되는 분기말 = 이사회 결의(공시 접수)일 직전 분기말. 2026-02 결산배당 → 2025-12-31, 2026-11 분기배당 → 2026-09-30.
-    (2024년 배당절차 개선 뒤 결산배당 기준일이 3월 말 등으로 옮겨 가 기준일로는 귀속 분기를 알 수 없어서)"""
+def period_of(rcept_dt, kind=None):
+    """배당이 귀속되는 분기말.
+    · 결산배당: 그 사업연도 말 — 7~12월 결의(기준일 사전 결정, 고려아연 2025-11 결의 → 2025-12-31)는 그해, 1~6월 결의는 전년 12-31
+    · 분기·중간배당: 이사회 결의(공시 접수)일 직전 분기말 (2026-11 결의 → 2026-09-30)
+    (2024년 배당절차 개선 뒤 기준일이 3월 말 등으로 옮겨 가 기준일로는 귀속 분기를 알 수 없어서) — 12월 결산 기준"""
     d = str(rcept_dt or "")[:8]
     y, md = int(d[:4]), d[4:8]
+    if kind == "결산배당":
+        return f"{y}-12-31" if md >= "0701" else f"{y - 1}-12-31"
     if md <= "0331":
         return f"{y - 1}-12-31"
     if md <= "0630":
@@ -135,7 +143,7 @@ def one(con, cc, dry=False):
     basis = f"{y} {RNAME[r]}"
     E = f"{y}-{_PERIOD_END[r]}"
     S = (date.fromisoformat(E) - timedelta(days=365)).isoformat()   # (S, E]
-    bgn = (date.fromisoformat(S) + timedelta(days=1)).isoformat()     # 귀속 분기가 S 이후인 결정은 S 다음 날 이후 접수
+    bgn = (date.fromisoformat(S) - timedelta(days=150)).isoformat()   # 결산배당 사전 결의(7~12월)·정정 원본까지
     decs = decisions(cc, bgn, date.today().isoformat())
     inwin = [p for p in decs if S < p["period"] <= E]
     ttm = round(sum(p["dps"] for p in inwin), 2)
