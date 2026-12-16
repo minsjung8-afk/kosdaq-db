@@ -279,10 +279,10 @@ def _latest_ratings(con, include_cp=False):
     """include_cp: 기업어음만 있는 회사도(비상장 요약용 — 에스피엘 등 CP만 보유, 2026-10-25)"""
     cp = " OR r.target_type LIKE '%기업어음%'" if include_cp else ""
     rows = con.execute("""SELECT r.corp_code, r.agency, r.disc_dt, r.grade, r.file_url,
-                          CASE WHEN r.target_type LIKE '%기업신용평가%' THEN 0 WHEN r.target_type LIKE '%사채%' THEN 1 ELSE 2 END AS pri
+                          CASE WHEN r.target_type LIKE '%기업신용평가%' OR r.target_type LIKE '%보험금지급능력%' THEN 0 WHEN r.target_type LIKE '%사채%' THEN 1 ELSE 2 END AS pri
                           FROM credit_rating r WHERE r.file_url IS NOT NULL
                           AND COALESCE(r.eval_kind,'') NOT LIKE '%정정%'
-                          AND (r.target_type LIKE '%기업신용평가%' OR r.target_type LIKE '%사채%'""" + cp + """)
+                          AND (r.target_type LIKE '%기업신용평가%' OR r.target_type LIKE '%보험금지급능력%' OR r.target_type LIKE '%사채%'""" + cp + """)   -- 2026-12-16 보험사 IFSR
                           AND COALESCE(r.grade,'') NOT IN ('취소','철회','WD','NR','-')
                           AND COALESCE(r.eval_kind,'') NOT LIKE '%취소%' AND COALESCE(r.eval_kind,'') NOT LIKE '%철회%'
                           ORDER BY r.corp_code, pri, r.disc_dt DESC""").fetchall()
