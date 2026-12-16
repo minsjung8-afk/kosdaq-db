@@ -26,6 +26,16 @@ def _safe_q(con, sql, *a):
         return []
 
 
+def _with_ifsr(con, cc, rows):
+    """2026-12-16 보험사 본등급: 금감원에 보험금지급능력평가가 따로 공시되지 않는 보험사(코리안리·ABL생명 등)는 신종·후순위 평가서 본문에 적힌
+    보험금지급능력 등급(collect/ifsr.py가 원문 문구와 함께 저장)을 '보험금지급능력평가(평가서 기재)' 행으로 더한다 — 대표 등급(issuer) 후보가 됨"""
+    extra = _safe_q(con, """SELECT agency, '보험금지급능력평가(평가서 기재)' AS target_type, '평가서 기재' AS eval_kind, disc_dt, grade, NULL AS watch, outlook,
+                              src_url AS file_url, NULL AS valid_to, snip FROM rating_ifsr WHERE corp_code=?""", cc)
+    if not extra:
+        return rows
+    return sorted(list(rows) + list(extra), key=lambda r: str(r.get("disc_dt") or ""), reverse=True)
+
+
 def _fva(con, sc):
     try:
         import sys
@@ -402,9 +412,9 @@ def company_detail(con, c):
         "rating_text": b.get("rating_text"),
         "rating_summary": (lambda rs: {**rs[0], "summary": json.loads(rs[0]["summary_json"])} if rs else None)(
             q(con, "SELECT agency, disc_dt, grade, file_url, summary_json, summary_md FROM rating_summary WHERE corp_code=? AND COALESCE(grade,'') NOT IN ('취소','철회','WD','NR','-')", cc)),   # 등급취소 요약은 사용 안 함(사업보고서 요약/원문으로 대체)
-        "ratings": _safe_q(con, """SELECT r.agency, r.target_type, r.eval_kind, r.disc_dt, r.grade, r.watch, r.outlook, r.file_url, v.valid_to
+        "ratings": _with_ifsr(con, cc, _safe_q(con, """SELECT r.agency, r.target_type, r.eval_kind, r.disc_dt, r.grade, r.watch, r.outlook, r.file_url, v.valid_to
                                    FROM credit_rating r LEFT JOIN rating_valid v ON v.file_url = r.file_url WHERE r.corp_code=? ORDER BY r.disc_dt DESC""", cc)
-                   or q(con, "SELECT agency, target_type, eval_kind, disc_dt, grade, watch, outlook, file_url FROM credit_rating WHERE corp_code=? ORDER BY disc_dt DESC", cc),   # valid_to: 평가서 기재 유효기간(2026-10-26)
+                   or q(con, "SELECT agency, target_type, eval_kind, disc_dt, grade, watch, outlook, file_url FROM credit_rating WHERE corp_code=? ORDER BY disc_dt DESC", cc)),   # valid_to: 평가서 기재 유효기간(2026-10-26)
         "events": q(con, "SELECT rcept_dt, flag, report_nm, rcept_no FROM disclosure_event WHERE corp_code=? ORDER BY rcept_dt DESC LIMIT 20", cc),
         "reports": q(con, """SELECT m.pub_dt, m.source, m.publisher, m.analyst, m.title, m.url, m.pdf_url, m.opinion, m.target_price, m.old_target_price,
                              a.forecast_json, a.valuation_json, a.points_json, a.risks_json, a.memo_md
@@ -974,7 +984,7 @@ def _rt_changes(ratings, days=14):
     last, out = {}, []
     for r in sorted(ratings or [], key=lambda x: str(x.get("disc_dt") or "")):
         tt = r.get("target_type") or ""
-        if r.get("guar") or "신종" in tt or "후순위" in tt or "파생" in tt or "정정" in (r.get("eval_kind") or ""):
+        if r.get("guar") or "신종" in tt or "후순위" in tt or "파생" in tt or "정정" in (r.get("eval_kind") or "") or "평가서 기재" in (r.get("eval_kind") or ""):
             continue
         g = (r.get("grade") or "").strip().split(" ")[0]
         short = bool(re.search(r"기업어음|전자단기|단기사채|CP", tt))
