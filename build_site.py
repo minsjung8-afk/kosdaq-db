@@ -26,12 +26,26 @@ def _safe_q(con, sql, *a):
         return []
 
 
+def _dividend(con, cc, ps):
+    """2026-12-16 사용자 '최근 1년 배당금 → 현 주가 기준 배당률': collect/dividend.py의 TTM 주당 현금배당금(보통주) ÷ 최신 종가.
+    주가가 매일 바뀌므로 배당률은 빌드 때 계산(저장값 아님)."""
+    r = _safe_q(con, "SELECT basis, ttm_dps, fy, fy_dps, ytd_dps, prev_ytd_dps, yld_disc, payout, note FROM dividend WHERE corp_code=?", cc)
+    if not r:
+        return None
+    r = dict(r[0])
+    px = (ps or {}).get("close")
+    r["close"], r["asof"] = px, (ps or {}).get("asof")
+    r["yield"] = round(r["ttm_dps"] / px * 100, 2) if r.get("ttm_dps") is not None and px else None
+    return r
+
+
 def _with_ifsr(con, cc, rows):
     """2026-12-16 보험사 본등급: 금감원에 보험금지급능력평가가 따로 공시되지 않는 보험사(코리안리·ABL생명 등)는 신종·후순위 평가서 본문에 적힌
     보험금지급능력 등급(collect/ifsr.py가 원문 문구와 함께 저장)을 '보험금지급능력평가(평가서 기재)' 행으로 더한다 — 대표 등급(issuer) 후보가 됨"""
     extra = _safe_q(con, """SELECT agency, CASE WHEN method='노칭' THEN '보험금지급능력평가(평가서 노칭 기재로 산출)' ELSE '보험금지급능력평가(평가서 기재)' END AS target_type,
                               '평가서 기재' AS eval_kind, disc_dt, grade, NULL AS watch, outlook,
-                              src_url AS file_url, NULL AS valid_to, snip FROM rating_ifsr WHERE corp_code=?""", cc)
+                              src_url AS file_url, NULL AS valid_to, snip FROM rating_ifsr WHERE corp_code=? AND COALESCE(method,'기재')<>'노칭'""", cc)
+    # 2026-12-16 사용자: 노칭 역산 본등급은 쓰지 않음 — 공시(또는 평가서에 등급 자체가 적힌) 값만, 나머지는 '신종 AA(본등급 아님)' 참고 표시
     if not extra:
         return rows
     return sorted(list(rows) + list(extra), key=lambda r: str(r.get("disc_dt") or ""), reverse=True)
@@ -399,6 +413,7 @@ def company_detail(con, c):
         "quarters": _quarters(con, cc),
         "major_reports": q(con, "SELECT rcept_no, rcept_dt, repror, report_resn, stkrt, stkrt_irds, ctr_stkqy, ctr_stkrt FROM major_report WHERE corp_code=? ORDER BY rcept_dt DESC LIMIT 12", cc),
         "price_summary": ps[0] if ps else None,
+        "dividend": _dividend(con, cc, ps[0] if ps else None),
         "ibk_fin": _ibk_fin(con, cc, kpi),
         "fn_ai": _safe(lambda: q(con, "SELECT fs, nm, label, reason, quote, rcept_no FROM fn_ai WHERE corp_code=? AND reason IS NOT NULL AND (model LIKE '%|v2' OR model LIKE '%|v3')", cc)),   # v2(숫자·방향 대조 통과)만 — v1 표본 20사 결과는 오류가 많아 표시하지 않음(fn_ai.VER와 맞출 것)   # 2026-11-19 사용자 승인 ②: 주석 인용이 있는 변동 사유(Haiku)
         "notes_raw": _notes_raw(con, cc),
