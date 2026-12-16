@@ -1542,6 +1542,9 @@ def current_rating(ratings):
     alive = [r for r in ratings if not _is_cancel(r) and _cls(r) != "sub"]
     live = [r for r in alive if not _issue_cancelled(r, cancels)] or alive
     plain = [r for r in live if "정정" not in (r.get("eval_kind") or "")]
+    ifs = [r for r in plain if "보험금지급능력" in (r.get("target_type") or "")]
+    if ifs:                                       # 2026-12-16 보험사: 본등급은 보험금지급능력(IFSR) — 기업신용평가(ICR)와 함께 있어도 IFSR을 대표로(KB손보 ICR AA+가 대표가 되던 문제)
+        return _split_low(ifs)
     main = lambda r: _cls(r) in ("issuer", "senior")
     for pool in ([r for r in plain if main(r)], [r for r in plain if _cls(r) == "short"], plain,
                  [r for r in live if main(r)], live):
