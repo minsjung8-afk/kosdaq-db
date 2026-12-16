@@ -23,6 +23,10 @@ RNAME = {"11013": "1분기보고서", "11012": "반기보고서", "11014": "3분
 def ensure(con):
     con.execute("""CREATE TABLE IF NOT EXISTS dividend (corp_code TEXT PRIMARY KEY, basis TEXT, ttm_dps REAL, fy TEXT, fy_dps REAL,
                    ytd_dps REAL, prev_ytd_dps REAL, yld_disc REAL, payout REAL, note TEXT, at TEXT)""")
+    cols = [r[1] for r in con.execute("PRAGMA table_info(dividend)")]
+    for c in ("detail", "window", "ver"):
+        if c not in cols:
+            con.execute(f"ALTER TABLE dividend ADD COLUMN {c} TEXT")
 
 
 def _num(v):
@@ -55,39 +59,105 @@ def latest_report(con, cc):
     return max(rows, key=lambda t: (t[0], ORDER[t[1]])) if rows else None
 
 
+_PERIOD_END = {"11013": "03-31", "11012": "06-30", "11014": "09-30", "11011": "12-31"}
+_DEC_RE = re.compile(r"현금.{0,3}현물\s*배당\s*결정|현금\s*배당\s*결정|분기\s*배당\s*결정|중간\s*배당\s*결정")
+
+
+def _clean(xml):
+    t = re.sub(r"<[^>]+>", " ", xml or "")
+    t = re.sub(r"&nbsp;|&#160;", " ", t)
+    return re.sub(r"\s+", " ", t)
+
+
+def parse_decision(xml):
+    """현금ㆍ현물배당결정 공시 본문 → {kind, dps(보통주 1주당 현금), rec(배당기준일 YYYY-MM-DD)} | None"""
+    t = _clean(xml)
+    m = re.search(r"1\s*주당\s*배당금\s*\(?원\)?\s*보통\s*주식\s*([\d,]+(?:\.\d+)?|-)", t)
+    d = re.search(r"배당\s*기준일\s*(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})", t)
+    if not m or not d:
+        return None
+    kind = (re.search(r"배당\s*구분\s*(결산배당|분기배당|중간배당|기타)", t) or [None, None])[1]
+    typ = (re.search(r"배당\s*종류\s*(현금배당|현물배당|주식배당)", t) or [None, ""])[1]
+    if typ in ("현물배당", "주식배당"):
+        return None
+    dps = _num(m.group(1)) or 0.0
+    return dict(kind=kind, dps=dps, rec=f"{d.group(1)}-{int(d.group(2)):02d}-{int(d.group(3)):02d}")
+
+
+def decisions(cc, bgn, end):
+    """[bgn, end] 접수 배당결정 공시(거래소공시) → 기준일별 최신(정정 반영) 1건씩"""
+    from business import fetch_document_xml
+    out, page = [], 1
+    while page <= 5:
+        js = dart_get("list", corp_code=cc, bgn_de=bgn.replace("-", ""), end_de=end.replace("-", ""), pblntf_ty="I", page_no=page, page_count=100)
+        lst = js.get("list") or []
+        out += [r for r in lst if _DEC_RE.search(r.get("report_nm") or "")]
+        if page >= int(js.get("total_page") or 1):
+            break
+        page += 1
+    by = {}
+    for r in sorted(out, key=lambda r: r["rcept_no"]):           # 오래된 것 → 최신(정정)이 덮어씀
+        try:
+            p = parse_decision(fetch_document_xml(r["rcept_no"]))
+        except Exception:  # noqa
+            p = None
+        if p:
+            p["rcept_no"], p["rcept_dt"], p["nm"] = r["rcept_no"], r.get("rcept_dt"), r.get("report_nm")
+            p["period"] = period_of(p["rcept_dt"])
+            by[(p["period"], p["kind"])] = p
+    return sorted(by.values(), key=lambda p: p["period"])
+
+
+def period_of(rcept_dt):
+    """배당결정이 귀속되는 분기말 = 이사회 결의(공시 접수)일 직전 분기말. 2026-02 결산배당 → 2025-12-31, 2026-11 분기배당 → 2026-09-30.
+    (2024년 배당절차 개선 뒤 결산배당 기준일이 3월 말 등으로 옮겨 가 기준일로는 귀속 분기를 알 수 없어서)"""
+    d = str(rcept_dt or "")[:8]
+    y, md = int(d[:4]), d[4:8]
+    if md <= "0331":
+        return f"{y - 1}-12-31"
+    if md <= "0630":
+        return f"{y}-03-31"
+    if md <= "0930":
+        return f"{y}-06-30"
+    return f"{y}-09-30"
+
+
 def one(con, cc, dry=False):
+    """2026-12-17 재설계: 정기보고서 '배당에 관한 사항'의 분기 누적값은 회사마다 기준(귀속기 vs 지급기)이 달라 LTM이 틀렸다
+    (신세계 2026 3Q '당기' 5,200원 = 2025 결산배당 지급분, 2025 3Q는 '-' → 이중 계산). → 배당결정 공시의 '배당기준일'로 계산.
+    LTM = 기준 분기말 E(최근 정기보고서 기간 말)까지 4개 분기(E−1년, E]에 귀속되는 현금배당 결정(귀속 분기 = 결의일 직전 분기말)의 보통주 1주당 배당금 합.
+    alotMatter(직전 사업보고서)는 공시 시가배당률·배당성향과 대조용."""
+    from datetime import date, timedelta
     lr = latest_report(con, cc)
     if not lr:
         return None
     y, r = lr
     basis = f"{y} {RNAME[r]}"
-    if r == "11011":
-        rows = _am(cc, y, "11011")
-        dps, yl, po = _pick(rows, "주당현금배당금"), _pick(rows, "현금배당수익률"), _pick(rows, "현금배당성향")
-        fy = (dps[0] or 0.0) if rows else None
-        rec = dict(basis=basis, ttm_dps=fy, fy=str(y), fy_dps=fy, ytd_dps=None, prev_ytd_dps=None, yld_disc=yl[0], payout=po[0],
-                   note=None if rows else "배당 표 없음")
-    else:
-        rows_fy = _am(cc, y - 1, "11011")
-        rows_ytd = _am(cc, y, r)
-        fy = (_pick(rows_fy, "주당현금배당금")[0] or 0.0) if rows_fy else None
-        ytd = (_pick(rows_ytd, "주당현금배당금")[0] or 0.0) if rows_ytd else 0.0
-        prev = 0.0
-        if ytd > 0:                              # 분기·중간배당사만 전년 같은 시점 누적을 빼 준다
-            rows_prev = _am(cc, y - 1, r)
-            prev = (_pick(rows_prev, "주당현금배당금")[0] or 0.0) if rows_prev else 0.0
-        yl, po = _pick(rows_fy, "현금배당수익률"), _pick(rows_fy, "현금배당성향")
-        ttm = None if fy is None else round(fy - prev + ytd, 2)
-        note = None
-        if fy is None:
-            note = f"{y - 1} 사업보고서 배당 표 없음"
-        elif ttm is not None and ttm < 0:        # 전년 중간배당이 연간보다 크게 잡히는 등 표 이상 — 값 대신 표시만
-            note, ttm = f"계산 음수({fy}−{prev}+{ytd})", None
-        rec = dict(basis=basis, ttm_dps=ttm, fy=str(y - 1), fy_dps=fy, ytd_dps=ytd, prev_ytd_dps=prev, yld_disc=yl[0], payout=po[0], note=note)
+    E = f"{y}-{_PERIOD_END[r]}"
+    S = (date.fromisoformat(E) - timedelta(days=365)).isoformat()   # (S, E]
+    bgn = (date.fromisoformat(S) + timedelta(days=1)).isoformat()     # 귀속 분기가 S 이후인 결정은 S 다음 날 이후 접수
+    decs = decisions(cc, bgn, date.today().isoformat())
+    inwin = [p for p in decs if S < p["period"] <= E]
+    ttm = round(sum(p["dps"] for p in inwin), 2)
+    fy = y if r == "11011" else y - 1
+    rows_fy = _am(cc, fy, "11011")
+    fy_dps = (_pick(rows_fy, "주당현금배당금")[0] or 0.0) if rows_fy else None
+    yl, po = _pick(rows_fy, "현금배당수익률"), _pick(rows_fy, "현금배당성향")
+    fy_decl = round(sum(p["dps"] for p in decs if p["period"][:4] == str(fy)), 2)
+    note = None
+    if fy_dps is not None and decs and abs(fy_decl - fy_dps) > 0.5 and min(p["period"] for p in decs) <= f"{fy}-03-31":
+        note = f"대조: {fy} 사업보고서 연간 {fy_dps:g}원 vs 배당결정 합 {fy_decl:g}원"
+    if not decs and fy_dps:
+        note = f"배당결정 공시를 못 찾음 — {fy} 사업보고서 연간 {fy_dps:g}원(참고)"
+        ttm = None
+    detail = " + ".join(f"{p['period'][:7]} {p['kind'] or ''} {p['dps']:g}원(기준일 {p['rec']})" for p in inwin)
+    rec = dict(basis=basis, ttm_dps=ttm, fy=str(fy), fy_dps=fy_dps, ytd_dps=None, prev_ytd_dps=None, yld_disc=yl[0], payout=po[0],
+               note=note, detail=detail, window=f"{S} 초과 ~ {E}")
     if not dry:
-        con.execute("""INSERT OR REPLACE INTO dividend (corp_code, basis, ttm_dps, fy, fy_dps, ytd_dps, prev_ytd_dps, yld_disc, payout, note, at)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                    (cc, rec["basis"], rec["ttm_dps"], rec["fy"], rec["fy_dps"], rec["ytd_dps"], rec["prev_ytd_dps"], rec["yld_disc"], rec["payout"], rec["note"], now()))
+        con.execute("""INSERT OR REPLACE INTO dividend (corp_code, basis, ttm_dps, fy, fy_dps, ytd_dps, prev_ytd_dps, yld_disc, payout, note, at, detail, window)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (cc, rec["basis"], rec["ttm_dps"], rec["fy"], rec["fy_dps"], None, None, rec["yld_disc"], rec["payout"], rec["note"], now(), detail, rec["window"]))
+        con.execute("UPDATE dividend SET ver='2' WHERE corp_code=?", (cc,))
     return rec
 
 
@@ -101,7 +171,7 @@ def run(corp_codes=None, con=None, dry=False, limit=None, budget_calls=None):
     else:
         tg = [r[0] for r in con.execute("""SELECT corp_code FROM company WHERE market IN ('KOSPI','KOSDAQ','KONEX') AND delisted_dt IS NULL
                                            AND stock_code IS NOT NULL ORDER BY CASE market WHEN 'KOSPI' THEN 0 WHEN 'KOSDAQ' THEN 1 ELSE 2 END, corp_name""")]
-    have = dict(con.execute("SELECT corp_code, basis FROM dividend"))
+    have = dict(con.execute("SELECT corp_code, basis FROM dividend WHERE ver='2'"))   # 12-17 재설계 전(ver NULL) 값은 모두 다시
     todo = []
     for cc in tg:
         lr = latest_report(con, cc)
@@ -131,10 +201,9 @@ def run(corp_codes=None, con=None, dry=False, limit=None, budget_calls=None):
                 log(con, cc, "dividend", "fail", e)
             continue
         n += 1
-        if rec and (dry or n <= 30 or (rec.get("ytd_dps") or 0) > 0):
-            adj = "" if rec["ytd_dps"] is None else f" − 전년동기 {rec['prev_ytd_dps']} + 당해누적 {rec['ytd_dps']}"
-            print(f"  {names.get(cc, cc)} | {rec['basis']} | TTM {rec['ttm_dps']} = {rec['fy']} 연간 {rec['fy_dps']}{adj}"
-                  f" | 공시 시가배당률 {rec['yld_disc']} · 배당성향 {rec['payout']}{' | ' + rec['note'] if rec.get('note') else ''}", flush=True)
+        if rec and (dry or n <= 40 or rec.get("note")):
+            print(f"  {names.get(cc, cc)} | {rec['basis']} | LTM {rec['ttm_dps']} = [{rec['detail'] or '없음'}] | {rec['fy']} 사업보고서 연간 {rec['fy_dps']}"
+                  f" · 공시 시가배당률 {rec['yld_disc']}{' | ' + rec['note'] if rec.get('note') else ''}", flush=True)
         if n % 200 == 0 and not dry:
             con.commit()
     if not dry:
