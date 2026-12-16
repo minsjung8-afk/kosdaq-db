@@ -52,7 +52,7 @@ def targets(con, corp_codes=None):
         FROM credit_rating r JOIN company c ON c.corp_code=r.corp_code
         WHERE r.file_url IS NOT NULL AND (r.target_type LIKE '%신종%' OR r.target_type LIKE '%후순위%')
           AND COALESCE(r.eval_kind,'') NOT LIKE '%정정%' AND COALESCE(r.eval_kind,'') NOT LIKE '%취소%'
-          AND COALESCE(r.grade,'') NOT IN ('취소','철회','WD','NR','-')
+          AND COALESCE(r.grade,'') NOT IN ('취소','철회','WD','NR','-') AND r.target_type NOT LIKE '%보증%'
           AND r.disc_dt >= date('now','-2 years') AND r.file_url NOT IN (SELECT src_url FROM rating_ifsr)
           AND r.corp_code NOT IN (SELECT corp_code FROM credit_rating WHERE target_type LIKE '%보험금지급능력%' OR target_type LIKE '%기업신용평가%')
         ORDER BY r.corp_code, r.agency, r.disc_dt DESC""").fetchall()
@@ -84,14 +84,22 @@ def run(corp_codes=None, con=None, dry=False):
             if data[:4] != b"%PDF":
                 raise RuntimeError("PDF 아님")
             g = snip = None
+            ctx, tlen = [], 0
             for name, fn in rating_valid._pdf_texts(data, pages=8):
                 try:
-                    g, snip = extract(fn())
+                    txt = fn()
+                    g, snip = extract(txt)
                 except Exception:  # noqa
                     continue
                 if g:
                     break
-            print(f"  {nm} · {ag} {dt} {tt} {gr} → 본등급 {g or '못 찾음'} | {snip or '-'}", flush=True)
+                if not ctx:                              # 못 찾으면 관련 낱말 주변을 로그로(문구 패턴 보완용)
+                    t2 = re.sub(r"\s+", "", txt or "")
+                    tlen = len(t2)
+                    ctx = [t2[max(0, m.start() - 25): m.end() + 25] for m in re.finditer(r"지급능력|IFSR|FinancialStrength|본등급|선순위|기업신용", t2)][:4]
+            if not g:
+                snip = f"[{tlen}자] " + " ‖ ".join(ctx) if ctx or tlen else "(글자 없음 — 그림 PDF?)"
+            print(f"  {nm} · {ag} {dt} {tt} {gr} → 본등급 {g or '못 찾음'} | {(snip or '-')[:400]}", flush=True)
             if g and not dry:
                 con.execute("INSERT OR REPLACE INTO rating_ifsr (src_url, corp_code, agency, disc_dt, grade, outlook, snip, fetched_at) VALUES (?,?,?,?,?,?,?,?)",
                             (url, cc, ag, dt, g, ol, snip, now()))
