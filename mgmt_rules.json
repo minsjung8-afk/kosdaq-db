@@ -12,7 +12,8 @@
     "pretax_ratio": 0.5, "pretax_abs": 1000000000,
     "mcap_days": 30, "mcap_watch_days": 20,
     "streak_reset": "2027-01-01",
-    "recover": {"from": "2027-01-01", "window": 120, "consec": 10, "cum": 30}
+    "recover": {"from": "2027-01-01", "window": 120, "consec": 10, "cum": 30},
+    "transition": {"fy": "2025", "first_day": "2027.01.02", "show_until": "2027-01-31"}
   },
   "KOSPI": {
     "mcap":    [{"from": "2026-01-01", "min": 20000000000}, {"from": "2026-07-01", "min": 30000000000}, {"from": "2028-01-01", "min": 50000000000}],

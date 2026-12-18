@@ -1442,6 +1442,25 @@ def _listing_risk(c, kpi, prices, ps, audit, review, events, own_eq=None):
         pc = ps["close"]; n = streak(lambda r: r["close"] < pr["min"])
         add("price", "주가", f"{pc:,.0f}원", "red" if (pc < pr["min"] and n >= R.get("mcap_watch_days", 20)) else "amber" if pc < pr["min"] * 1.2 else "ok",
             f"기준 {pr['min']:,}원(동전주)" + (f" · 미달 {n}거래일 연속" if pc < pr["min"] else "") + (rs_note if pc < pr["min"] else "") + (rc_note if off["mgmt"] else ""))
+    # 2026-12-18 사용자 요청: 개정 제2524호 부칙 경과조치 참고 표시(공식 상태는 KRX 소속부 그대로, 자동 해제하지 않음)
+    tr = R.get("transition") or {}
+    if off["mgmt"] and tr and today <= tr.get("show_until", ""):
+        why = " ".join(_mt(e) for e in mg)
+        ann25 = [r for r in ann_c if str(r.get("bsns_year")) == tr.get("fy")]
+        pt25 = ann25[-1].get("pretax") if ann25 else None
+        pmin = (R.get("mcap_profit_exempt") or {}).get("pretax_min", 0)
+        d1 = tr.get("first_day", "")
+        if "시가총액" in why:
+            if pt25 is not None and pt25 >= pmin:
+                add("amend_mcap", "개정 부칙(시총)", f"{pt25/1e8:,.0f}억", "info",
+                    f"지정 사유가 시총 미달이면 {d1} 지정 해제 예상: {tr['fy']} 사업연도 법인세비용차감전계속사업이익 ≥ {pmin/1e8:,.0f}억(부칙 제2조② 단서). 다른 지정 사유가 있으면 그 사유로는 지정 유지 · 공식 상태는 거래소 소속부 기준")
+            else:
+                add("amend_mcap", "개정 부칙(시총)", "-" if pt25 is None else f"{pt25/1e8:,.0f}억", "info",
+                    f"지정 사유가 시총 미달이면 {d1}부터 개정규정상 지정으로 간주(부칙 제2조②) — 회복 120거래일 안에 기준 이상 연속 10일·누적 30일. 종전 시총 미달 상장폐지 사유는 2027.01.01부터 효력 상실(④)"
+                    + (f" · {tr['fy']} 사업연도 법인세비용차감전계속사업이익 {pt25/1e8:,.0f}억 < {pmin/1e8:,.0f}억" if pt25 is not None else f" · {tr['fy']} 사업연도 연간 재무 없음"))
+        if "주가" in why or "1,000원" in why:
+            add("amend_price", "개정 부칙(주가)", "-", "info",
+                f"지정 사유가 주가 미달이면 {d1}부터 개정규정상 지정으로 간주(부칙 제3조②) — 회복 120거래일 안에 1,000원 이상 연속 10일·누적 30일. 종전 주가 미달 상장폐지 사유는 2027.01.01부터 효력 상실(④). 이익 예외는 주가에 미적용")
     # ② 매출액(별도 최근 사업연도)
     rr = _rule_at(R.get("revenue"), today); rr_n = _rule_at(R.get("revenue"), today, nxt=True)
     rlast, rbasis = (last_c, "연결·지주회사") if (hold and cons and last_c) else (last, "별도" if kpi.get("OFS") else "연결")
