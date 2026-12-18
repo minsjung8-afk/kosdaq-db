@@ -1412,12 +1412,17 @@ def _listing_risk(c, kpi, prices, ps, audit, review, events, own_eq=None):
     pr = _rule_at(R.get("price"), today)
     sh = ps.get("shares_out") if ps else None
     daily = [r for r in (prices or []) if r.get("close")][-250:]
+    rs0 = R.get("streak_reset") if R.get("streak_reset", "9999") <= today else None   # 2026-12-18 개정 제2524호 부칙: 2027-01-01부터 시총·주가 미달 연속일수 처음부터
     def streak(fn):
         n = 0
         for r in reversed(daily):
+            if rs0 and str(r.get("dt") or "") < rs0: break
             if fn(r): n += 1
             else: break
         return n
+    rc = R.get("recover") if (R.get("recover") or {}).get("from", "9999") <= today else None
+    rs_note = (f" · {R['streak_reset'][:4]}.{R['streak_reset'][5:7]}.{R['streak_reset'][8:]}부터 연속일수 처음부터 재산정(개정 제2524호)") if (R.get("streak_reset") and not rs0) else ""
+    rc_note = (f" · 지정 후 {rc['window']}거래일 안에 기준 이상 {rc['consec']}일 연속·누적 {rc['cum']}일이면 해제") if rc else ""
     if ps and ps.get("mcap") and mc:
         m = ps["mcap"]; need = mc["min"]
         n = streak(lambda r: sh and r["close"] * sh < need) if sh else 0
@@ -1429,14 +1434,14 @@ def _listing_risk(c, kpi, prices, ps, audit, review, events, own_eq=None):
         if pe and pt is not None:
             on = str(pe.get("from", "")) <= today
             if pt >= pe["pretax_min"]:
-                pnote = f" · 법인세차감전이익 {pt/1e8:,.0f}억 ≥ {pe['pretax_min']/1e8:,.0f}억 → {'시총 요건 제외' if on else pe['from'][:7].replace('-', '.') + '부터 시총 요건 제외(예고)'}"
+                pnote = f" · 법인세차감전계속사업이익 {pt/1e8:,.0f}억 ≥ {pe['pretax_min']/1e8:,.0f}억 → {'시총 미달 연속일수 산정 제외' if on else pe['from'][:7].replace('-', '.') + '부터 시총 미달 연속일수 산정 제외(개정 제2524호)'}"
                 if on and j != "ok":
                     j = "ok"
-        add("mcap", "시가총액", f"{m/1e8:,.0f}억", j, f"기준 {need/1e8:,.0f}억" + (f" · 미달 {n}거래일 연속(지정 {R.get('mcap_days',30)}일)" if m < need else "") + (f" · {mc_n['from'][:4]}년부터 {mc_n['min']/1e8:,.0f}억" if mc_n else "") + pnote)
+        add("mcap", "시가총액", f"{m/1e8:,.0f}억", j, f"기준 {need/1e8:,.0f}억" + (f" · 미달 {n}거래일 연속(지정 {R.get('mcap_days',30)}일)" if m < need else "") + (f" · {mc_n['from'][:4]}년부터 {mc_n['min']/1e8:,.0f}억" if mc_n else "") + pnote + (rs_note if m < need else "") + (rc_note if off["mgmt"] else ""))
     if ps and ps.get("close") and pr:
         pc = ps["close"]; n = streak(lambda r: r["close"] < pr["min"])
         add("price", "주가", f"{pc:,.0f}원", "red" if (pc < pr["min"] and n >= R.get("mcap_watch_days", 20)) else "amber" if pc < pr["min"] * 1.2 else "ok",
-            f"기준 {pr['min']:,}원(동전주)" + (f" · 미달 {n}거래일 연속" if pc < pr["min"] else ""))
+            f"기준 {pr['min']:,}원(동전주)" + (f" · 미달 {n}거래일 연속" if pc < pr["min"] else "") + (rs_note if pc < pr["min"] else "") + (rc_note if off["mgmt"] else ""))
     # ② 매출액(별도 최근 사업연도)
     rr = _rule_at(R.get("revenue"), today); rr_n = _rule_at(R.get("revenue"), today, nxt=True)
     rlast, rbasis = (last_c, "연결·지주회사") if (hold and cons and last_c) else (last, "별도" if kpi.get("OFS") else "연결")
