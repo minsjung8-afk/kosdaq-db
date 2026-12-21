@@ -171,14 +171,18 @@ def _da_from_rows(rows, k):
         if comb:
             k["dep"], k["amort"], k["rou_dep"] = abs(comb[0][1]), None, None
             return
-        dep = [c for c in cand if "감가" in c[0] and "사용권" not in c[0] and "투자부동산" not in c[0]]
+        # 2026-12-22 원문 대조(고려산업 2025 연결: 감가상각비 43.1억·생물자산감가상각비 1.2억 → 사이트 1억): 범주별 '첫 줄'만 쓰던 것을
+        #   '가장 큰 줄'로 바꾸고, 생물자산·투자부동산 감가상각비는 별도 범주로 더한다(같은 범주 안의 중복·소계 줄은 최댓값 하나만 씀)
+        bio = [c for c in cand if "생물자산" in c[0]]
+        dep = [c for c in cand if "감가" in c[0] and "사용권" not in c[0] and "투자부동산" not in c[0] and "생물자산" not in c[0] and "무형" not in c[0]]
         amo = [c for c in cand if "무형" in c[0]]
         rou = [c for c in cand if "사용권" in c[0]]
         inv = [c for c in cand if "투자부동산" in c[0]]
-        if dep or amo or rou:
-            k["dep"] = (abs(dep[0][1]) if dep else 0) + (abs(inv[0][1]) if inv else 0) or None
-            k["amort"] = abs(amo[0][1]) if amo else None
-            k["rou_dep"] = abs(rou[0][1]) if rou else None
+        mx = lambda xs: max(abs(c[1]) for c in xs) if xs else None
+        if dep or amo or rou or bio:
+            k["dep"] = (mx(dep) or 0) + (mx(inv) or 0) + (mx(bio) or 0) or None
+            k["amort"] = mx(amo)
+            k["rou_dep"] = mx(rou)
             return
 
 
