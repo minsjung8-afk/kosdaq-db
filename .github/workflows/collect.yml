@@ -104,6 +104,8 @@ jobs:
           DART_API_KEY: ${{ secrets.DART_API_KEY }}
           KRX_API_KEY: ${{ secrets.KRX_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          NAVER_CLIENT_ID: ${{ secrets.NAVER_CLIENT_ID }}          # 2026-12-21 뉴스: 네이버 검색 API(선택 — 없으면 Google RSS만)
+          NAVER_CLIENT_SECRET: ${{ secrets.NAVER_CLIENT_SECRET }}
           KRX_ID: ${{ secrets.KRX_ID }}            # KRX Data Marketplace 로그인(대용가 전종목 조회용, 선택)
           KRX_PW: ${{ secrets.KRX_PW }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}     # chain: 단계마다 사이트 중간 반영(wrangler)
