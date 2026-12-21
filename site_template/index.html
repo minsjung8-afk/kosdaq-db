@@ -396,7 +396,7 @@ if('serviceWorker' in navigator) window.addEventListener('load',()=>navigator.se
        :ios?'Safari 아래쪽 <b>공유 버튼(□↑)</b> → <b>홈 화면에 추가</b>를 누르면 ‘심사DB’ 앱으로 설치됩니다.'
        :sam?'주소창의 <b>⬇ 설치 아이콘</b>을 누르거나, 아래 메뉴(≡) → <b>현재 페이지 추가</b> → <b>홈 화면</b>을 누르세요. 바로가기로만 만들어지면 크롬에서 설치해 주세요.'
        :'브라우저 메뉴(⋮) → <b>앱 설치</b>(또는 홈 화면에 추가 → <b>설치</b>)를 누르세요.'; t.hidden=!t.hidden; };});}
-const 억W=v=>v==null?'-':(v/1e8).toLocaleString('ko-KR',{maximumFractionDigits:0});
+const 억W=v=>v==null?'-':(v/1e8).toLocaleString('ko-KR',{maximumFractionDigits:(v!==0&&Math.abs(v)<1e8)?1:0});   // 2026-12-21 사용자: 1억 미만은 소수 첫째 자리(0.4억) — 지주사 별도 상각비 등이 '0'으로 보여 값 없음·오류처럼 읽힘
 // 2026-11-12: 외국 상장사 20사는 재무제표를 USD·CNY·JPY로 공시 — 재무 금액은 공시 통화 백만 단위로 표시(환율 가정 없음). 시총·주가·메자닌 등 원화 항목은 억W·조억W
 let FXC=null;
 const fx1=v=>{const n=v/1e6; return n.toLocaleString('ko-KR',{maximumFractionDigits:Math.abs(n)>=100?0:1});};
