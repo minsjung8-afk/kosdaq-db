@@ -645,6 +645,14 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
             except Exception:  # noqa
                 pass
         ta = k.get("total_assets")
+        ofs_da = None                                  # 2026-12-21 LS오토모티브: 연결 상각비(주석 파서 194·206억)가 별도(631·647억)보다 작게 잡혀도 통과 → 연결은 별도를 포함하므로 별도×0.9 미만이면 오독
+        if fs_div == "CFS":
+            try:
+                _o = con.execute("SELECT da FROM fin_kpi WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div='OFS' AND da IS NOT NULL",
+                                 (corp_code, bsns_year, reprt_code)).fetchone()
+                ofs_da = abs(_o[0]) if _o and _o[0] else None
+            except Exception:  # noqa
+                ofs_da = None
         k["da"] = None
         rejects = []                                   # (src, v, 사유) — 왜 비었는지 추적용(2026-10-30: AI 보완 1,188건이 사이트에 안 보임)
         def _bad(src, v):
@@ -660,6 +668,8 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
                 return f"직전연간 1/8~8배 밖(ref {nonlocal_ref:.0f})"   # 본문(현금흐름표) 값은 기준 점검 없이 신뢰 — 점검은 주석 오독 방지용(2026-10-26 HL D&I). 1/4~4배는 연결범위 변동·리스 도입·기준값이 일부 항목뿐인 경우 806행을 잘못 버림(2026-10-31) → 1/8~8배(단위 오류 1,000배는 여전히 걸러짐)
             if cap and v > cap:
                 return f"같은해 연간 비율 초과(cap {cap:.0f})"
+            if ofs_da and src != "본문" and v < ofs_da * 0.9:
+                return f"연결<별도×0.9(별도 {ofs_da:.0f})"
             if reprt_code != "11011" and pa and abs(v - pa) <= pa * 0.003:
                 return "직전연간과 동일(전기열)"   # 분기·반기 값이 직전 연간과 똑같으면 전기(연간) 열을 읽은 것(2026-10-29 CJ대한통운 별도 2026 반기 1,996억 = 2025 연간)
             return None

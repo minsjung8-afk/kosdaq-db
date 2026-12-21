@@ -69,6 +69,8 @@ def run(con=None, sample=12):
             add("별도자산>연결자산×1.2", cc)
         if d.get("CFS") and not d.get("OFS"):
             add("별도 재무 없음(연결만)", cc)
+        if d.get("CFS") and d.get("OFS") and d["CFS"].get("da") and d["OFS"].get("da") and d["CFS"]["da"] < d["OFS"]["da"] * 0.9:
+            add("연결 상각비<별도×0.9(EBITDA 과소 의심)", cc, f"{d['CFS']['bsns_year']} 연결 {d['CFS']['da']/1e8:,.0f} / 별도 {d['OFS']['da']/1e8:,.0f}억 ({d['CFS'].get('da_src') or ''})")   # 2026-12-21 LS오토모티브
 
     # 분기 누적 역전 · 연간 vs 분기 합
     q = defaultdict(dict)

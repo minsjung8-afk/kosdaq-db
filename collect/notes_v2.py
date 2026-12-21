@@ -170,6 +170,14 @@ def extract_notes_v2(xml_text, keys=None, max_sec=None):
         return cur
     others = []
     found_notes = set()
+    # 2026-12-21 LS오토모티브: 연결감사보고서는 목차가 '(첨부)연결재무제표 / 주석'이라 주석 제목에 '연결'이 없어 별도(OFS)로 분류됨
+    #   → 연결 주석의 현금흐름 조정 표 대조(da_direct)가 연결에 한 번도 안 걸렸고, 연결 값이 별도 칸에 들어갈 위험도 있었다.
+    #   문서에 연결재무제표 제목만 있고 별도(그냥 '재무제표') 제목이 없으면 '주석'·'재무제표 주석'은 연결 주석으로 본다
+    _tts = [_strip(m.group(1)).replace(" ", "") for m in re.finditer(r"<TITLE[^>]*>(.*?)</TITLE>", xml_text, flags=re.S | re.I)]
+    _cfs_only = any(re.search(r"연결재무제표$", t) for t in _tts) and not any(re.search(r"(^|[^결])재무제표$", t) for t in _tts)
+
+    def _note_fs(tt):
+        return "CFS" if ("연결" in tt or (_cfs_only and "별도" not in tt)) else "OFS"
     for lv in ("1", "2", "3", "4", "5"):
         for m in re.finditer(rf"<SECTION-{lv}[^>]*>(.*?)</SECTION-{lv}>", xml_text, flags=re.S | re.I):
             sec = m.group(1)
@@ -182,7 +190,7 @@ def extract_notes_v2(xml_text, keys=None, max_sec=None):
                 continue
             body = re.sub(r"<TITLE[^>]*>.*?</TITLE>", "", sec, count=1, flags=re.S | re.I)
             if _NOTES_TITLE_RE.search(tt):
-                fs = "CFS" if "연결" in tt else "OFS"
+                fs = _note_fs(tt)
                 found_notes.add(fs)
                 for s in _split_notes(body, fs):
                     if any(k in s["t"].replace(" ", "") for k in K) and _sec_size(s["blocks"]) >= 60:
@@ -200,7 +208,7 @@ def extract_notes_v2(xml_text, keys=None, max_sec=None):
             tt = _strip(m.group(1)).replace(" ", "")
             if not _NOTES_TITLE_RE.search(tt):
                 continue
-            fs = "CFS" if "연결" in tt else "OFS"
+            fs = _note_fs(tt)
             if fs in found_notes:
                 continue
             end = tms[i + 1].start() if i + 1 < len(tms) else len(xml_text)
@@ -308,6 +316,14 @@ def _da_from_nature(tbl, interim=False):
                 break
         if ci is not None:
             break
+    if ci is None:                                     # 2026-12-21: 열이 '판매비와관리비 | 매출원가 | 합계'(성격별 표의 흔한 양식)면 첫 숫자 열(판관비분)이 아니라 합계 열
+        for hdr in rows[:3]:
+            hs = [(h or "").replace(" ", "") for h in hdr]
+            if any(re.search(r"매출원가|판매비|관리비|제조원가|연구개발", h) for h in hs):
+                ti = next((i for i, h in enumerate(hs) if i > 0 and re.fullmatch(r"(합계|총계|계|합|총비용)", h)), None)
+                if ti is not None:
+                    ci, hlen = ti, len(hdr)
+                break
     tot, hit = 0.0, False
     for r in rows:
         if not r or not _NAT_ROW.search((r[0] or "").replace(" ", "")) or _NAT_EX.search((r[0] or "").replace(" ", "")):
@@ -326,6 +342,46 @@ def _da_from_nature(tbl, interim=False):
         if v is not None:
             tot += abs(v); hit = True
     return tot * unit if hit and tot else None
+
+
+_SGA_SIG = re.compile(r"^(급여|직원급여|임원급여|퇴직급여|복리후생비|여비교통비|접대비|기업업무추진비|광고선전비|판매촉진비|운반비|지급수수료|경상연구개발비|대손상각비|통신비|세금과공과|보험료|소모품비|수선비|도서인쇄비|교육훈련비|차량유지비|수도광열비|견본비|판매수수료)$")
+_NAT_ONLY = re.compile(r"(재고자산|원재료|원부재료|상품의?매입|제품의?변동|상품의?변동|외주가공|저장품|매출원가|종업원급여|종업원\s*급여|기타비용|사용된원재료)")
+
+
+def _sga_only(tbl):
+    """판관비 내역 표인가 — 판관비 계정(급여·접대비·광고선전비 …)이 3개 이상이고, 성격별 표에만 나오는 항목(재고자산 변동·원재료·종업원급여·매출원가 열)이 없으면 True.
+    성격별 표는 '판관비 | 매출원가 | 합계' 열이거나 재고자산 변동·원재료 사용 행이 있어 걸리지 않는다(2026-12-21 LS오토모티브 연결·별도 원문 대조)"""
+    rows = tbl.get("rows") or []
+    if any(_NAT_ONLY.search((c or "").replace(" ", "")) for hdr in rows[:3] for c in hdr):
+        return False
+    names = [(r[0] or "").replace(" ", "") for r in rows if r]
+    if any(_NAT_ONLY.search(n) for n in names):
+        return False
+    return sum(1 for n in names if _SGA_SIG.match(n)) >= 3
+
+
+def _nat_tables(blocks, title=""):
+    """성격별 주석 절의 표 중 '판관비 내역' 표를 뺀 나머지(순서 유지).
+    2026-12-21 LS오토모티브 연결: 「24. 판매비와관리비 및 비용의 성격별 분류」의 첫 표가 판관비 내역(감가 37억·사용권 33억·무형 136억 = 206억)이라
+    연결 상각비가 실제 1,049억(성격별 표 합계 열)의 1/5로 잡힘. 판단: 표 바로 앞 문장(마지막 '(n)' 뒤)이 판관비 내역이면 제외, 성격별이면 사용,
+    문장이 없으면 표 내용(_sga_only)으로 — 서비스업 성격별 표(급여·복리후생비 …뿐)를 판관비 표로 오인하지 않도록 문장을 먼저 본다"""
+    tt = (title or "").replace(" ", "")
+    dedicated = "성격" in tt and not re.search(r"판매비|판관비", tt)     # 성격별 전용 절(판관비가 같이 든 절이 아님)이면 표 내용만으로는 거르지 않음(서비스업 성격별 표 = 급여·복리후생비 …)
+    ctx = ""
+    for b in blocks or []:
+        if "p" in b:
+            ctx = (b["p"] or "").replace(" ", "").replace("\n", "")
+            continue
+        if "tbl" not in b:
+            continue
+        if not any(_num(c) is not None for r in (b["tbl"].get("rows") or []) for c in r[1:]):
+            continue                                   # '(단위 : 천원)'만 든 작은 표 — 앞 문장을 그대로 다음 표에 넘김(DART 원문은 단위를 별도 표로 둠)
+        tail = re.split(r"\(\d+\)", ctx[-300:])[-1]
+        if re.search(r"판매비|판관비", tail) and "성격" not in tail:
+            pass
+        elif "성격" in tail or dedicated or not _sga_only(b["tbl"]):
+            yield b["tbl"]
+        ctx = ""
 
 
 _CF_ROW = re.compile(r"(감가상각|무형자산상각|사용권자산상각|투자부동산상각|^상각비)")
@@ -386,12 +442,11 @@ def da_from_secs(secs, fs=None, interim=False, period_fix=True):
         if fs and s.get("fs") and s["fs"] != fs:
             continue
         if re.search(r"비용의성격|성격별", s["t"].replace(" ", "")):
-            for b in s["blocks"]:
-                if "tbl" in b:
-                    v = _da_from_nature(b["tbl"], interim)
-                    if v:
-                        out["da"], out["src"] = v, "성격별"
-                        break
+            for tb in _nat_tables(s["blocks"], s.get("t", "")):
+                v = _da_from_nature(tb, interim)
+                if v:
+                    out["da"], out["src"] = v, "성격별"
+                    break
             if out.get("src") == "성격별":
                 break
     return out
@@ -458,11 +513,11 @@ def direct_from_secs(secs, fs, interim):
             t = s.get("t", "").replace(" ", "")
             if not (re.search(r"비용의성격|성격별", t) if key == "성격별" else "현금흐름" in t):
                 continue
-            for b in s.get("blocks", []):
-                if "tbl" in b:
-                    v = fn(_fix_unit(b["tbl"]))
-                    if v:
-                        return v, key
+            tbls = _nat_tables(s.get("blocks", []), s.get("t", "")) if key == "성격별" else (b["tbl"] for b in s.get("blocks", []) if "tbl" in b)
+            for tb in tbls:
+                v = fn(_fix_unit(tb))
+                if v:
+                    return v, key
     return None, None
 
 
@@ -599,15 +654,23 @@ def direct_backfill(con, years=4, limit=None, budget_sec=None, workers=8, dry=Fa
                    PRIMARY KEY (corp_code, bsns_year, reprt_code, fs_div))""")
     con.execute("CREATE TABLE IF NOT EXISTS da_dtry (rcept_no TEXT PRIMARY KEY, n INTEGER, at TEXT)")
     y0 = str(date.today().year - years)
-    have = {(r[0], r[1], r[2]) for r in con.execute("SELECT corp_code, bsns_year, reprt_code FROM da_direct")}
+    # 2026-12-21: 구분(연결/별도)별로 — 감사보고서 제출사는 연결·별도가 다른 문서라, 별도 문서로 직접값을 얻으면 연결 문서를 영영 안 읽었다(LS오토모티브)
+    have = {(r[0], r[1], r[2], r[3]) for r in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div FROM da_direct")}
+    # 수정(성격별 판관비 표 제외·연결감사보고서 주석=연결) 전에 시도한 감사보고서는 한 번 다시 읽음 — 감사보고서 파싱 회사만(사업보고서 제출사는 build_direct가 보관 주석으로 DART 없이 재계산)
+    audit_cos = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM fin_raw WHERE account_id='-표준계정코드 미사용-'")}
     tried = {r[0] for r in con.execute("SELECT rcept_no FROM da_dtry")}
+    tried_old = {r[0] for r in con.execute("SELECT rcept_no FROM da_dtry WHERE at < ?", (DA_FIX_AT,))}
     todo, seen = [], set()
     body = {}                                              # (cc,y,rc) → 모든 구분이 현금흐름표 본문 값인지(본문은 1,700여 행 대조에서 오류 약 1% → DART 호출 아끼려 제외)
     for cc, y, rc, src in con.execute("SELECT corp_code, bsns_year, reprt_code, da_src FROM fin_kpi WHERE bsns_year >= ?", (y0,)):
         body[(cc, y, rc)] = body.get((cc, y, rc), True) and src == "본문"
-    for cc, y, rc, rn in con.execute("""SELECT corp_code, bsns_year, reprt_code, rcept_no FROM fin_kpi
+    for cc, y, rc, rn, fs in con.execute("""SELECT corp_code, bsns_year, reprt_code, rcept_no, fs_div FROM fin_kpi
                                         WHERE bsns_year >= ? AND op_income IS NOT NULL AND rcept_no IS NOT NULL AND rcept_no NOT LIKE '%:%'""", (y0,)):
-        if (cc, y, rc) in have or rn in tried or rn in seen or body.get((cc, y, rc)):
+        if rn in seen or body.get((cc, y, rc)):
+            continue
+        if rn in tried and not (rn in tried_old and cc in audit_cos):
+            continue
+        if (cc, y, rc, fs) in have and not (rn in tried_old and cc in audit_cos):
             continue
         seen.add(rn); todo.append((cc, y, rc, rn))
     pri = {"11011": 0, "11012": 1, "11014": 2, "11013": 3}
@@ -644,7 +707,11 @@ def direct_backfill(con, years=4, limit=None, budget_sec=None, workers=8, dry=Fa
                 (cc, y, rc, rn), secs = r
                 i += 1
                 got = 0
+                own_fs = {x[0] for x in con.execute("SELECT fs_div FROM fin_kpi WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND rcept_no=?", (cc, y, rc, rn))}
+                doc_fs = {s_.get("fs") for s_ in (secs or []) if s_.get("fs")}
                 for fs in ("CFS", "OFS"):
+                    if not (doc_fs >= {"CFS", "OFS"}) and own_fs and fs not in own_fs:
+                        continue                               # 2026-12-21: 구분 하나뿐인 문서(감사보고서)는 그 문서를 접수번호로 가진 구분에만
                     v, how = direct_from_secs(secs, fs, rc != "11011")
                     if v:
                         con.execute("INSERT OR REPLACE INTO da_direct VALUES (?,?,?,?,?,?,?,?)", (cc, y, rc, fs, v, how, rn, now())); got += 1
@@ -766,6 +833,8 @@ def run(corp_codes=None, limit=None, con=None, workers=4):
 _RPT_ANN = r"(사업보고서|(연결)?감사보고서)\s*\({y}\.\d{{2}}\)"
 _RPT_INT = {"11012": "06", "11013": "03", "11014": "09"}
 DIAG = {}
+DA_FIX_AT = "2026-12-21 06:00"                             # 상각비 파서 수정(판관비 표 제외·연결감사보고서 주석 구분) 시각(UTC) — 그 전 시도 기록은 감사보고서에 한해 무효
+_rn_nm = {}                                                # 접수번호 → 보고서명(DART 목록으로 찾은 경우) — 구분 판정용(2026-12-21)
 SCAN = {}                                                  # (cc,y,rc,접수번호) → 원문 직접 탐색 상각비(절 구분 실패 대비)
 XML = {}                                                   # 묶음 안에서만 보관, 처리 뒤 제거
 
@@ -845,6 +914,7 @@ def backfill(con=None, limit=None, years=4, workers=4, codes=None, budget_sec=No
             if not hit:
                 return t, "", None
             rn, nm = hit
+            _rn_nm[rn] = nm
         xml = fetch_document_xml(rn)
         secs = extract_notes_v2(xml)
         XML[(cc, y, rc, rn)] = xml                         # 직접 탐색은 필요할 때만(2026-10-30: 매번 돌리니 건당 4초 → 야간 2,400건에 170분)
@@ -875,13 +945,21 @@ def backfill(con=None, limit=None, years=4, workers=4, codes=None, budget_sec=No
                 if True:
                     # 연결·별도 주석이 둘 다 있는 문서(사업·반기보고서)만 구분별로 읽음. 감사보고서는 주석 제목이 '주석' 하나라 별도로 표시되므로
                     # 구분을 무시하고 읽어, 그 문서를 접수번호로 가진 구분(연결감사보고서 → 연결)에만 저장
-                    tagged = {s.get("fs") for s in (secs or [])} >= {"CFS", "OFS"}
+                    doc_fs = {s.get("fs") for s in (secs or []) if s.get("fs")}
+                    tagged = doc_fs >= {"CFS", "OFS"}
                     mine = {fs for fs, v in own.get((cc, y, rc), {}).items() if v == rn}
-                    if tagged:                              # 2026-11-04: 받은 원문의 성격별/현금흐름 조정 표 값도 보관(da_direct) — build_kpi가 고른 값보다 크면 보정
+                    if not tagged and not mine:
+                        # 2026-12-21 LS오토모티브 2023: 연결·별도 행 접수번호가 둘 다 '…:전기'라 DART 목록에서 찾은 보고서는 어느 구분 것인지(mine)가 비어
+                        #   연결감사보고서 값(935억)이 별도 칸에도 그대로 들어감 → 문서의 주석 구분(연결감사보고서 '주석' = 연결) 또는 보고서명으로 정함
+                        mine = set(doc_fs) if len(doc_fs) == 1 else ({"CFS"} if (_rn_nm.get(rn) or "").find("연결") >= 0 else {"OFS"} if "감사보고서" in (_rn_nm.get(rn) or "") else set())
+                        if not mine:
+                            mine = {"_없음"}                # 구분을 못 정하면 어느 칸에도 넣지 않음(종전: 양쪽에 같은 값)
+                    if doc_fs:                              # 2026-11-04: 받은 원문의 성격별/현금흐름 조정 표 값도 보관(da_direct) — build_kpi가 고른 값보다 크면 보정
+                        #   2026-12-21: 연결·별도가 한 문서에 다 있을 때만 하던 것을 구분이 표시된 주석이면 그 구분에 대해 — 감사보고서(연결·별도 따로)도 연결 대조가 걸리게
                         try:
                             con.execute("""CREATE TABLE IF NOT EXISTS da_direct (corp_code TEXT, bsns_year TEXT, reprt_code TEXT, fs_div TEXT, da REAL, how TEXT, rcept_no TEXT, at TEXT,
                                            PRIMARY KEY (corp_code, bsns_year, reprt_code, fs_div))""")
-                            for _fs in ("CFS", "OFS"):
+                            for _fs in sorted(doc_fs & {"CFS", "OFS"}):
                                 _v, _how = direct_from_secs(secs, _fs, rc != "11011")
                                 if _v:
                                     con.execute("INSERT OR REPLACE INTO da_direct VALUES (?,?,?,?,?,?,?,?)", (cc, y, rc, _fs, _v, _how, rn, now()))
@@ -990,18 +1068,72 @@ def _da_scan(xml, interim=False):
     유형자산 변동표의 '감가상각비' 행을 잘못 집지 않도록 성격별 항목 2개 이상을 요구."""
     for m in _NAT_HEAD.finditer(xml or ""):
         seg = xml[m.start():m.start() + 60000]
-        n = 0
-        for b in _blocks(seg):
-            if "tbl" not in b:
-                continue
-            n += 1
-            if n > 3:
+        bl = _blocks(seg)
+        first3 = [id(b["tbl"]) for b in bl if "tbl" in b][:3]
+        for tb in _nat_tables(bl):                     # 2026-12-21: 판관비 내역 표 제외(LS오토모티브)
+            if id(tb) not in first3:
                 break
-            rows = b["tbl"]["rows"]
+            rows = tb["rows"]
             sig = sum(1 for r in rows if r and _NAT_SIG.search((r[0] or "").replace(" ", "")))
             if sig < 2:
                 continue
-            v = _da_from_nature(b["tbl"], interim)
+            v = _da_from_nature(tb, interim)
             if v:
                 return v
     return None
+
+
+def fix_1235(con, force=False):
+    """2026-12-21 사용자 승인('1235 먼저'): 상각비 오독 정리 — 한 번만(da_fix_done 표에 기록), DART 0콜·AI 0.
+    LS오토모티브 원문 대조로 확인한 세 가지 오류의 기존 저장분을 지우고 KPI를 다시 계산한다. 지운 칸은 뒤 단계(da_backfill·da_direct)가 고친 파서로 다시 채움.
+      ① 연결감사보고서 주석이 '주석' 제목이라 별도로 분류돼 연결 값이 별도 칸 da_direct에 들어간 행 → 삭제(그 문서가 별도 행의 접수번호가 아닐 때)
+      ② ':전기' 행에서 DART 목록으로 찾은 감사보고서 값이 연결·별도 양쪽에 같은 값으로 들어간 행(da_notes backfill, 같은 접수번호·같은 값) → 둘 다 삭제
+      ③ 보관 주석(사업·분기보고서)의 성격별 직접값을 고친 파서로 재계산(build_direct)
+      ④ 연결 상각비 < 별도×0.9 인 행을 새 상식 점검으로 재계산(주석 값이면 버려지고 빈칸 → da_backfill이 다시 읽음)"""
+    from financials import build_kpi
+    con.execute("CREATE TABLE IF NOT EXISTS da_fix_done (name TEXT PRIMARY KEY, at TEXT, note TEXT)")
+    if not force and con.execute("SELECT 1 FROM da_fix_done WHERE name='1235'").fetchone():
+        print("[da-fix1235] 이미 실행됨 — 건너뜀", flush=True)
+        return 0
+    keys = set()
+    # ①
+    n1 = 0
+    if con.execute("SELECT name FROM sqlite_master WHERE name='da_direct'").fetchone():
+        bad = con.execute("""SELECT d.corp_code, d.bsns_year, d.reprt_code, d.fs_div FROM da_direct d
+                             JOIN fin_kpi mine ON mine.corp_code=d.corp_code AND mine.bsns_year=d.bsns_year AND mine.reprt_code=d.reprt_code AND mine.fs_div=d.fs_div
+                             JOIN fin_kpi oth ON oth.corp_code=d.corp_code AND oth.bsns_year=d.bsns_year AND oth.reprt_code=d.reprt_code AND oth.fs_div<>d.fs_div
+                             WHERE d.rcept_no=oth.rcept_no AND COALESCE(mine.rcept_no,'')<>d.rcept_no AND mine.rcept_no NOT LIKE '%:%'""").fetchall()
+        for k in bad:
+            con.execute("DELETE FROM da_direct WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", k)
+            keys.add(tuple(k[:3])); n1 += 1
+    # ②
+    dup = con.execute("""SELECT c.corp_code, c.bsns_year, c.reprt_code FROM da_notes c JOIN da_notes o
+                         ON o.corp_code=c.corp_code AND o.bsns_year=c.bsns_year AND o.reprt_code=c.reprt_code AND o.fs_div='OFS'
+                         WHERE c.fs_div='CFS' AND c.src='backfill' AND o.src='backfill' AND c.rcept_no=o.rcept_no AND c.da=o.da""").fetchall()
+    for k in dup:
+        con.execute("DELETE FROM da_notes WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND src='backfill'", tuple(k))
+        con.execute("DELETE FROM da_try WHERE corp_code=? AND bsns_year=? AND reprt_code=?", tuple(k)) if con.execute("SELECT name FROM sqlite_master WHERE name='da_try'").fetchone() else None
+        keys.add(tuple(k))
+    con.commit()
+    for k in sorted(keys):
+        build_kpi(con, *k)
+    con.commit()
+    # ③
+    try:
+        chg3 = build_direct(con)
+    except Exception as e:  # noqa
+        print(f"[da-fix1235] build_direct 오류: {e}", flush=True); chg3 = []
+    # ④
+    low = con.execute("""SELECT c.corp_code, c.bsns_year, c.reprt_code FROM fin_kpi c JOIN fin_kpi o
+                         ON o.corp_code=c.corp_code AND o.bsns_year=c.bsns_year AND o.reprt_code=c.reprt_code AND o.fs_div='OFS'
+                         WHERE c.fs_div='CFS' AND c.da IS NOT NULL AND o.da IS NOT NULL AND c.da < o.da*0.9 AND COALESCE(c.da_src,'')<>'본문'""").fetchall()
+    for k in low:
+        build_kpi(con, *k)
+    con.commit()
+    still = con.execute("""SELECT COUNT(*) FROM fin_kpi c JOIN fin_kpi o ON o.corp_code=c.corp_code AND o.bsns_year=c.bsns_year AND o.reprt_code=c.reprt_code AND o.fs_div='OFS'
+                           WHERE c.fs_div='CFS' AND c.da < o.da*0.9""").fetchone()[0]
+    note = f"①별도칸 연결값 {n1} · ②양쪽복사 {len(dup)}기간 · ③직접값 재계산 바뀜 {len(chg3)} · ④연결<별도 재점검 {len(low)}건(남은 {still}, 본문값)"
+    print(f"[da-fix1235] {note}", flush=True)
+    con.execute("INSERT OR REPLACE INTO da_fix_done VALUES ('1235', datetime('now'), ?)", (note,))
+    con.commit()
+    return len(keys) + len(low)
