@@ -530,6 +530,11 @@ def main():
             delta.run()
         except Exception as e:  # noqa
             print("[daily] delta 실패:", e)
+        try:                                       # 2026-12-21 사용자 '대동 회생인데 최근 뉴스가 12/10': 주요 공시가 난 회사는 정기 뉴스 주기를 기다리지 않고 아침에 바로
+            import news
+            news.run_priority(days=2, limit=80)
+        except Exception as e:  # noqa
+            print("[daily] 공시 회사 뉴스 실패:", e)
         try:                                       # 2026-11-13 사용자 '3Q 분기보고서 공시되고 있다': 새 정기보고서는 마감일을 기다리지 않고 바로 반영
             import periodic_new
             periodic_new.process(con, light=True)   # 아침: 재무·KPI만(주석·상각비는 야간)
