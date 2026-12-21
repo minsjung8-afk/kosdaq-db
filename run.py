@@ -1354,6 +1354,23 @@ def main():
             cur_y = round(dps[0] / px * 100, 2) if dps[0] and px else None
             f = lambda L: "/".join("-" if v is None else (f"{v:,.0f}" if abs(v) >= 100 else f"{v:g}") for v in L)
             print(f"[배당]    {nm}|{f(dps)}|{f(yld)}|{f(pay)}|{px or '-'}|{cur_y if cur_y is not None else '-'}", flush=True)
+    elif a.job == "rawdump" and a.type == "상각행":   # 2026-12-22 사용자 '4 계속해': 원문엔 유형자산 감가상각비 줄이 있는데 사이트 연결 상각비가 작은 회사(하나손해보험·한국도심공항) — 수집된 원본 행 덤프(DART·AI 0)
+        for cc, sc in pairs:
+            nm = con.execute("SELECT corp_name FROM company WHERE corp_code=?", (cc,)).fetchone()
+            print(f"[상각행] ===== {nm[0] if nm else cc} ({cc}/{sc})", flush=True)
+            for r in con.execute("SELECT bsns_year, reprt_code, fs_div, sj_div, COUNT(*), MAX(rcept_no) FROM fin_raw WHERE corp_code=? AND bsns_year>='2024' GROUP BY 1,2,3,4 ORDER BY 1 DESC,2,3,4", (cc,)):
+                print(f"[상각행]   raw {r[0]}/{r[1]}/{r[2]}/{r[3]} {r[4]}행 rcept={r[5]}", flush=True)
+            for r in con.execute("""SELECT bsns_year, reprt_code, fs_div, sj_div, ord, account_id, account_nm, thstrm_amount FROM fin_raw WHERE corp_code=? AND bsns_year>='2024'
+                                    AND (account_nm LIKE '%상각%' OR account_id LIKE '%Depreciat%' OR account_id LIKE '%Amorti%') ORDER BY 1 DESC,2,3,4,5""", (cc,)):
+                print(f"[상각행]   {r[0]}/{r[1]}/{r[2]}/{r[3]} #{r[4]} {r[5] or '-'} | {r[6]} | {r[7]}", flush=True)
+            for r in con.execute("SELECT bsns_year, reprt_code, fs_div, da, da_src, op_income, ebitda, rcept_no FROM fin_kpi WHERE corp_code=? AND bsns_year>='2024' ORDER BY 1 DESC,2,3", (cc,)):
+                print(f"[상각행]   kpi {r[0]}/{r[1]}/{r[2]} da={r[3]} src={r[4]} op={r[5]} ebitda={r[6]} rcept={r[7]}", flush=True)
+            for tbl in ("da_xbrl", "da_notes", "da_direct"):
+                try:
+                    for r in con.execute(f"SELECT * FROM {tbl} WHERE corp_code=? AND bsns_year>='2024'", (cc,)):
+                        print(f"[상각행]   {tbl} {tuple(r)}"[:300], flush=True)
+                except Exception as e:  # noqa
+                    print(f"[상각행]   {tbl} 오류 {e}", flush=True)
     elif a.job == "rawdump" and a.type == "시세요약":   # 2026-11-19: 시세 재수집 없이 price_summary만 다시 계산(52주 고저 기준 변경 등 정의 변경 시)
         import prices as _pr
         n = 0
