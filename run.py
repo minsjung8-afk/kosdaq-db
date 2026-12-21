@@ -122,7 +122,7 @@ def record_usage(con, job):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("job", choices=["init", "fin", "kpi", "biz", "mezz", "price", "rating", "news", "kind", "hk", "analyze", "summarize", "profile", "site", "all", "delta", "daily", "catchup", "unlisted", "quarters", "subst", "fin_fast", "rating_fix", "da", "chain", "fin_ofs", "fin_yoy", "notes_struct", "newlist", "notes", "invest", "da_notes", "rawdump", "unlisted_add", "audit_fs", "coverage", "review", "rating_valid", "interim_doc", "filer_scan", "fin_ai", "audit_scan", "da_backfill", "da_ai", "periodic_new", "verify", "short_fy", "review_points", "newlist_fill", "ifsr", "dividend"])
+    ap.add_argument("job", choices=["init", "fin", "kpi", "biz", "mezz", "price", "rating", "news", "kind", "hk", "analyze", "summarize", "profile", "site", "all", "delta", "daily", "catchup", "unlisted", "quarters", "subst", "fin_fast", "rating_fix", "da", "chain", "fin_ofs", "fin_yoy", "notes_struct", "newlist", "notes", "invest", "da_notes", "rawdump", "unlisted_add", "audit_fs", "coverage", "review", "rating_valid", "interim_doc", "filer_scan", "fin_ai", "audit_scan", "da_backfill", "da_ai", "da_fix1235", "periodic_new", "verify", "short_fy", "review_points", "newlist_fill", "ifsr", "dividend"])
     ap.add_argument("--limit", type=int)
     ap.add_argument("--min-equity", type=float, help="unlisted_add 감사보고서: 자본총계 하한(억원) — 2026-11-18 사용자 '3천억 이상부터 asap'")
     ap.add_argument("--year", type=int, default=__import__("datetime").date.today().year)
@@ -632,6 +632,7 @@ def main():
                  ("dividend", lambda: __import__("dividend").run(None, con=con, budget_calls=2500)),   # 2026-12-16 배당률: 기준 보고서 바뀐 상장사만(첫 회는 이틀에 나눠) — 밤당 DART ≤2,500콜
                  ("invest", lambda: business.refresh_other_investments(con, _rotate((lambda _d: [c for c in xcs if c not in _d])(done_invest_latest(con)), 500), a.year - 1)),   # 타법인 출자 — 최신 분기보고서 기준으로 갱신. 2026-12-06: 출자 없는 회사는 완료 표시가 안 돼 매일 3,292사 전부 재시도(1,200사/47분)→200분 상한에 걸려 da_backfill 이하가 영영 안 돎 → 하루 500사, 날짜로 구간 회전
                  ("audit_add", lambda: _audit_add_guarded()),   # 2026-11-13: 새 정기보고서 처리(periodic)보다 뒤, 과거 보강(da_backfill)보다 앞 — 한도를 백필이 다 쓰기 전에. 2026-11-23: 일일 핵심 단계 뒤로
+                 ("da_fix1235", lambda: __import__("notes_v2").fix_1235(con)),   # 2026-12-21 사용자 '1235 먼저': 상각비 오독(판관비 표·연결감사보고서 주석 구분·양쪽 복사) 기존 저장분 정리 — 1회, DART 0. 지운 칸은 바로 뒤 da_backfill·da_direct가 다시 채움
                  ("da_backfill", lambda: __import__("notes_v2").backfill(con, limit=4500, budget_sec=_budget(90 * 60))),   # 2026-10-29 사용자 지시 "EBITDA가 급선무": 지난 연도·분기 상각비 공백 보강을 야간 수집의 맨 앞에(한도 약 9,000콜) — 공백이 다 찰 때까지 다른 보강 단계보다 우선
                  ("da_direct", lambda: __import__("notes_v2").direct_backfill(con, years=4, limit=2000, budget_sec=_budget(50 * 60))),   # 2026-11-04 사용자 '알아서': 과거 보고서 주석의 성격별/현금흐름 조정 표로 상각비 보정(XBRL 일부 항목 누락·분기 3개월 열 오독) — 하루 2,000건씩, 약 2주
                  ("da_ai", lambda: __import__("da_ai").run(con, limit=1500)),   # 규칙으로 못 집은 상각비를 Haiku로(하루 1,500건·예산 40달러, 2026-10-30 사용자 "예산 올려줄게")
@@ -684,6 +685,8 @@ def main():
         import notes_v2
         notes_v2.run(set(ccs) if a.codes else None, limit=a.limit, con=con)
         print("KPI 재계산:", __import__("financials").rebuild_kpi_all(con), "건", flush=True)
+    if a.job == "da_fix1235":                 # 2026-12-21 상각비 오독 기존 저장분 정리(1회, DART 0) — --force로 다시
+        __import__("notes_v2").fix_1235(con, force=a.force)
     if a.job == "da_ai":                     # 2026-10-30: 규칙 파서가 못 집은 상각비를 Haiku로(예산 DA_AI_BUDGET 기본 15달러)
         __import__("da_ai").run(con, limit=a.limit, codes=set(ccs) if a.codes else None, extra_budget=a.budget)   # --budget N: 누적 예산을 넘었어도 이번 실행 N달러까지(2026-12-05 파일럿 ①)
     if a.job == "dividend":                   # 2026-12-16 사용자 '최근 1년 배당금 → 현 주가 기준 배당률': DART alotMatter 2~3콜/사, 기준 보고서가 바뀐 회사만 — --codes, --limit, --dry-run
