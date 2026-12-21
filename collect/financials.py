@@ -301,7 +301,8 @@ def borrow_items(rows):
             continue
         seen.add((nm, v))
         # 순서: '비유동'(…의비유동성부분 포함) → '유동성·단기·유동'('유동성장기부채'는 유동) → 재무상태표 위치
-        cur = "비유동" if "비유동" in nm else "유동" if ("유동성" in nm or _BOR_CUR.search(nm)) else "비유동" if _BOR_NON.search(nm) else pos_cur(o)
+        # 2026-12-21 초록뱀미디어: '유동차입금및비유동차입금(사채포함)의유동성대체부분'(XBRL 표준 유동 차입금 계정)이 이름의 '비유동' 때문에 비유동으로 분류됨 → '…유동성(대체)부분'으로 끝나면 유동
+        cur = "유동" if (_re.search(r"유동성(대체)?부분$", nm) and "비유동성부분" not in nm) else "비유동" if "비유동" in nm else "유동" if ("유동성" in nm or _BOR_CUR.search(nm)) else "비유동" if _BOR_NON.search(nm) else pos_cur(o)
         if cur is None and _bor_kind(nm) in ("일반사채", "CB", "BW", "EB"):
             cur = "비유동"                        # 위치 판정 불가(ord 없음)한 '사채'류 — 1년 내 만기분은 '유동성사채'로 따로 공시되므로 본계정은 비유동
         out.append({"nm": nm, "amt": v, "kind": _bor_kind(nm), "cur": cur})
