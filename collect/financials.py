@@ -636,12 +636,16 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
         # 상식 점검(2026-10-26 HL D&I 2026 반기: 주석 변동표 오독으로 상각비 3,195억(실제 약 90억) → EBITDA 왜곡):
         # 직전 연간 상각비를 기간 비율로 환산한 값의 1/4~4배 밖이거나 총자산의 25% 초과면 버리고 다음 후보
         ref = pa = None
+        growth = 1.0
         try:
             # 2026-10-30 소노인터내셔널: 직전 연간이 비어 2021(232억)을 기준으로 삼아 2023·2024(1,029억·1,094억, 실제 증가)를 버림 → 바로 전 해만 기준으로
-            pr = con.execute("""SELECT da FROM fin_kpi WHERE corp_code=? AND fs_div=? AND reprt_code='11011' AND bsns_year=? AND da IS NOT NULL""",
+            pr = con.execute("""SELECT da, revenue FROM fin_kpi WHERE corp_code=? AND fs_div=? AND reprt_code='11011' AND bsns_year=? AND da IS NOT NULL""",
                              (corp_code, fs_div, str(int(bsns_year) - 1))).fetchone()
             if pr and pr[0]:
                 pa = abs(pr[0])
+                _mm = {"11013": 3, "11012": 6, "11014": 9}.get(reprt_code)
+                if _mm and pr[1] and k.get("revenue") and pr[1] > 0:
+                    growth = max(1.0, k["revenue"] / (pr[1] * _mm / 12))   # 2026-12-22 HD건설기계(합병)·HD현대마린엔진: 매출이 커진 만큼 상각비도 커짐 → 분기 상한을 매출 증가율만큼 늘림
                 ref = abs(pr[0]) * {"11013": 0.25, "11012": 0.5, "11014": 0.75}.get(reprt_code, 1.0)
         except Exception:  # noqa
             pass
@@ -672,6 +676,17 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
                 prev_cum = abs(_p[0]) if _p and _p[0] else None
             except Exception:  # noqa
                 prev_cum = None
+        _others = [(t, x) for t, x in cands if x and t != "본문"]
+        try:
+            _dx = con.execute("SELECT da FROM da_direct WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=? AND da > 0",
+                              (corp_code, bsns_year, reprt_code, fs_div)).fetchone()
+            if _dx:
+                _others.append(("da_direct", _dx[0]))
+        except Exception:  # noqa
+            pass
+        def _agree(src, v):
+            """다른 출처(XBRL·주석 변동표·주석 직접표) 값이 ±3% 안에서 같으면 독립 확인된 값 — 합병 등으로 실제로 커진 경우(2026-12-22 HD건설기계 반기 1,282억: XBRL·주석 일치)"""
+            return any(t != src and abs(x - v) <= v * 0.03 for t, x in _others)
         k["da"] = None
         rejects = []                                   # (src, v, 사유) — 왜 비었는지 추적용(2026-10-30: AI 보완 1,188건이 사이트에 안 보임)
         def _bad(src, v):
@@ -688,7 +703,7 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
             if cap and v > cap:
                 return f"같은해 연간 비율 초과(cap {cap:.0f})"
             _m = {"11013": 3, "11012": 6, "11014": 9}.get(reprt_code)
-            if _m and pa and src != "본문" and v > abs(pa) * _m / 12 * 1.8:
+            if _m and pa and src != "본문" and v > abs(pa) * _m / 12 * 1.8 * growth and not _agree(src, v):
                 return f"분기누적>직전연간×{_m}/12×1.8(ref {abs(pa):.0f})"   # 2026-12-22 강남제비스코 별도 2026 1분기 154억(XBRL 유형자산 변동표 오독) vs 직전 연간 160억
             if prev_cum and src != "본문" and v < prev_cum * 0.98:
                 return f"누적<앞분기누적(앞 {prev_cum:.0f})"   # 2026-12-22: 3Q 누적이 반기 누적보다 작으면 분기 상각비가 음수(EBITDA<영업이익) → 틀린 출처, 다음 후보
