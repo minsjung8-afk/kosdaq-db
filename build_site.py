@@ -179,7 +179,10 @@ def _quarters(con, cc):
                     if prevc is None or prevc[k] is None:
                         return None
                     return r[k] - prevc[k]
-                qs.append({"label": qlabel(y, qn), "rev": diff("revenue"), "op": diff("op_income"), "ebitda": diff("ebitda"), "cogs": diff("cogs"), "nd": r["net_borrowings"], "_y": y, "_q": qn})
+                _e, _o = diff("ebitda"), diff("op_income")
+                if _e is not None and _o is not None and _e - _o < -5e7:
+                    _e = None   # 2026-12-22 사용자 '다른 회사도 이런 데가 많다': 누적 상각비가 앞 분기보다 줄어 분기 상각비가 음수(=EBITDA<영업이익, 상장사 207건)면 기간 간 출처가 달라 틀린 값 → 보여주지 않음(LTM도 빈칸)
+                qs.append({"label": qlabel(y, qn), "rev": diff("revenue"), "op": _o, "ebitda": _e, "cogs": diff("cogs"), "nd": r["net_borrowings"], "_y": y, "_q": qn})
                 # 기준이 다른 쪽이 이번 행이면 다음 분기 차감에도 쓰지 않음(24.3Q 전기 열 → 24.4Q = 연간 − 3Q도 틀림)
                 prevc = None if (mixed and ((not (r["rcept_no"] or "")) or (r["rcept_no"] or "").endswith(":전기"))) else r
         # 뒤에서부터 값 있는 분기만 남기되 순서 유지, 최근 12개
