@@ -904,7 +904,8 @@ def backfill(con=None, limit=None, years=4, workers=4, codes=None, budget_sec=No
             by.setdefault(rn, set()).add(fs)
         for rn, s in by.items():
             todo.append((cc, y, rc, rn, s))
-    todo.sort(key=lambda t: (t[2] not in ("11011", "11012"), -int(t[1]), t[2]))   # 사이트에 보이는 연간·반기 먼저(분기는 뒤), 최근 연도부터(2026-10-29 23:50: 2022부터 채우니 화면에 안 보이는 연도에 한도를 먼저 씀 → 2026 반기·2025·2024 순)
+    _y1 = __import__("datetime").date.today().year - 1   # 2026-12-22 사용자: 최근 분기 EBITDA·LTM 빈칸이 많음 → 작년·올해 분기(LTM에 쓰는 기간)를 오래된 연간보다 먼저
+    todo.sort(key=lambda t: (int(t[1]) < _y1, t[2] not in ("11011", "11012"), -int(t[1]), t[2]))   # 사이트에 보이는 연간·반기 먼저(분기는 뒤), 최근 연도부터(2026-10-29 23:50: 2022부터 채우니 화면에 안 보이는 연도에 한도를 먼저 씀 → 2026 반기·2025·2024 순)
     if limit:
         todo = todo[:limit]
     print(f"[da_backfill] 상각비 빈 행 {len(rows)}건 → 보고서 {len(todo)}건(최근 {years}개 사업연도, 30일 내 실패분 제외) · 병렬 {workers}", flush=True)
