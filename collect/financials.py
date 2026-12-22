@@ -651,7 +651,7 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
                 pass
         ta = k.get("total_assets")
         ofs_da = None                                  # 2026-12-21 LS오토모티브: 연결 상각비(주석 파서 194·206억)가 별도(631·647억)보다 작게 잡혀도 통과 → 연결은 별도를 포함하므로 별도×0.9 미만이면 오독
-        if fs_div == "CFS":
+        if fs_div == "CFS" and reprt_code == "11011":   # 2026-12-22 강남제비스코 2026 1분기: 별도 분기값(XBRL 오독 154억 ≒ 연간 160억)이 틀리면 맞는 연결값(57억)까지 버려 LTM EBITDA가 빔 → 연간에만 적용
             try:
                 _o = con.execute("SELECT da FROM fin_kpi WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div='OFS' AND da IS NOT NULL",
                                  (corp_code, bsns_year, reprt_code)).fetchone()
@@ -673,6 +673,9 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
                 return f"직전연간 1/8~8배 밖(ref {nonlocal_ref:.0f})"   # 본문(현금흐름표) 값은 기준 점검 없이 신뢰 — 점검은 주석 오독 방지용(2026-10-26 HL D&I). 1/4~4배는 연결범위 변동·리스 도입·기준값이 일부 항목뿐인 경우 806행을 잘못 버림(2026-10-31) → 1/8~8배(단위 오류 1,000배는 여전히 걸러짐)
             if cap and v > cap:
                 return f"같은해 연간 비율 초과(cap {cap:.0f})"
+            _m = {"11013": 3, "11012": 6, "11014": 9}.get(reprt_code)
+            if _m and pa and src != "본문" and v > abs(pa) * _m / 12 * 1.8:
+                return f"분기누적>직전연간×{_m}/12×1.8(ref {abs(pa):.0f})"   # 2026-12-22 강남제비스코 별도 2026 1분기 154억(XBRL 유형자산 변동표 오독) vs 직전 연간 160억
             if ofs_da and src != "본문" and v < ofs_da * 0.9:
                 return f"연결<별도×0.9(별도 {ofs_da:.0f})"
             if reprt_code != "11011" and pa and abs(v - pa) <= pa * 0.003:
