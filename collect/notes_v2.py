@@ -660,6 +660,11 @@ def direct_backfill(con, years=4, limit=None, budget_sec=None, workers=8, dry=Fa
     audit_cos = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM fin_raw WHERE account_id='-표준계정코드 미사용-'")}
     tried = {r[0] for r in con.execute("SELECT rcept_no FROM da_dtry")}
     tried_old = {r[0] for r in con.execute("SELECT rcept_no FROM da_dtry WHERE at < ?", (DA_FIX_AT,))}
+    # 2026-12-22 애니플러스 2025 연결: 수정 전(11-05) 판관비 열로 읽은 성격별 직접값 44.7억(원문 합계 열 313억)이 사업보고서 제출사라 다시 읽히지 않음
+    #   → 수정 전에 '성격별'로 저장된 보고서는 회사 구분 없이 한 번 다시 읽음(수정 뒤 시도 기록이 생기면 다시 안 읽음)
+    old_nat = {r[0] for r in con.execute("SELECT DISTINCT rcept_no FROM da_direct WHERE how='성격별' AND at < ? AND rcept_no NOT LIKE '%:%'", (DA_FIX_AT,))}
+    tried_new = {r[0] for r in con.execute("SELECT rcept_no FROM da_dtry WHERE at >= ?", (DA_FIX_AT,))}
+    redo = lambda rn, cc: (rn in tried_old and cc in audit_cos) or (rn in old_nat and rn not in tried_new)
     todo, seen = [], set()
     body = {}                                              # (cc,y,rc) → 모든 구분이 현금흐름표 본문 값인지(본문은 1,700여 행 대조에서 오류 약 1% → DART 호출 아끼려 제외)
     for cc, y, rc, src in con.execute("SELECT corp_code, bsns_year, reprt_code, da_src FROM fin_kpi WHERE bsns_year >= ?", (y0,)):
@@ -668,9 +673,9 @@ def direct_backfill(con, years=4, limit=None, budget_sec=None, workers=8, dry=Fa
                                         WHERE bsns_year >= ? AND op_income IS NOT NULL AND rcept_no IS NOT NULL AND rcept_no NOT LIKE '%:%'""", (y0,)):
         if rn in seen or body.get((cc, y, rc)):
             continue
-        if rn in tried and not (rn in tried_old and cc in audit_cos):
+        if rn in tried and not redo(rn, cc):
             continue
-        if (cc, y, rc, fs) in have and not (rn in tried_old and cc in audit_cos):
+        if (cc, y, rc, fs) in have and not redo(rn, cc):
             continue
         seen.add(rn); todo.append((cc, y, rc, rn))
     pri = {"11011": 0, "11012": 1, "11014": 2, "11013": 3}
@@ -1137,3 +1142,39 @@ def fix_1235(con, force=False):
     con.execute("INSERT OR REPLACE INTO da_fix_done VALUES ('1235', datetime('now'), ?)", (note,))
     con.commit()
     return len(keys) + len(low)
+
+
+def fix_1222(con, force=False):
+    """2026-12-22 사용자 '문제 계속 찾아' — 원문 대조(하나손해보험·한국도심공항): 연결감사보고서 주석으로 만든 상각비가 별도(OFS)로 저장된 기존 행 정리. 1회, DART 0.
+    판단: 그 행의 접수번호가 같은 기간 다른 구분(연결) KPI의 접수번호와 같고 자기 구분 KPI의 접수번호와 다르면 → 다른 구분으로 옮김(그 구분에 이미 행이 있으면 삭제). 이후 KPI 재계산."""
+    from financials import build_kpi
+    con.execute("CREATE TABLE IF NOT EXISTS da_fix_done (name TEXT PRIMARY KEY, at TEXT, note TEXT)")
+    if not force and con.execute("SELECT 1 FROM da_fix_done WHERE name='1222'").fetchone():
+        print("[da-fix1222] 이미 실행됨 — 건너뜀", flush=True)
+        return 0
+    rc_of = {(r[0], r[1], r[2], r[3]): r[4] for r in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div, rcept_no FROM fin_kpi WHERE rcept_no IS NOT NULL")}
+    keys, moved, dropped = set(), 0, 0
+    for tbl in ("da_notes", "da_direct"):
+        if not con.execute("SELECT name FROM sqlite_master WHERE name=?", (tbl,)).fetchone():
+            continue
+        rows = con.execute(f"SELECT corp_code, bsns_year, reprt_code, fs_div, rcept_no FROM {tbl} WHERE rcept_no IS NOT NULL AND rcept_no NOT LIKE '%:%'").fetchall()
+        have = {tuple(r[:4]) for r in rows}
+        for cc, y, rc, fs, rn in rows:
+            oth = "CFS" if fs == "OFS" else "OFS"
+            mine, other = rc_of.get((cc, y, rc, fs)), rc_of.get((cc, y, rc, oth))
+            if not other or other != rn or mine == rn:
+                continue
+            if (cc, y, rc, oth) in have:
+                con.execute(f"DELETE FROM {tbl} WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", (cc, y, rc, fs)); dropped += 1
+            else:
+                con.execute(f"UPDATE {tbl} SET fs_div=? WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", (oth, cc, y, rc, fs)); moved += 1
+                have.add((cc, y, rc, oth))
+            have.discard((cc, y, rc, fs)); keys.add((cc, y, rc))
+    con.commit()
+    for k in sorted(keys):
+        build_kpi(con, *k)
+    note = f"연결 보고서 값을 별도 칸에서 연결 칸으로 이동 {moved} · 중복 삭제 {dropped} · KPI 재계산 {len(keys)}기간"
+    print(f"[da-fix1222] {note}", flush=True)
+    con.execute("INSERT OR REPLACE INTO da_fix_done VALUES ('1222', datetime('now'), ?)", (note,))
+    con.commit()
+    return len(keys)

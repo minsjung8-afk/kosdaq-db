@@ -166,7 +166,8 @@ def _da_from_rows(rows, k):
         cand = [c for c in cand if not any(x in c[0] for x in _DA_EXCL)]
         if not cand:
             continue
-        comb = [c for c in cand if ("감가" in c[0] and "무형" in c[0]) or "DepreciationAndAmortisation" in c[2]
+        # 2026-12-22 한국도심공항 2025 연결: '무형자산감가상각비'(0.5억)를 감가+무형 합산 계정으로 오인 → 감가상각비 84.6억이 빠짐. 합산 계정은 '감가…무형' 순서이거나 유·무형 표기만
+        comb = [c for c in cand if (_re.search(r"감가상각비?(와|및|과|,|·)?무형", c[0]) and not c[0].startswith("무형")) or "DepreciationAndAmortisation" in c[2]
                 or c[0] in ("상각비", "감가상각비등", "유무형자산상각비", "유·무형자산상각비")]
         if comb:
             k["dep"], k["amort"], k["rou_dep"] = abs(comb[0][1]), None, None
