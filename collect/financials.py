@@ -623,9 +623,14 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
         cands = [("본문", sum(da) if da else None)]
         for tbl in ("da_xbrl", "da_notes"):            # XBRL 주석 → 주석 변동표(2026-10-24) 순 폴백
             try:
-                x = con.execute(f"SELECT da FROM {tbl} WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=? AND da IS NOT NULL",
+                x = con.execute(f"SELECT da, dep, amort, rou FROM {tbl} WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=? AND da IS NOT NULL",
                                 (corp_code, bsns_year, reprt_code, fs_div)).fetchone()
-                cands.append((tbl, abs(x[0]) if x else None))
+                v = abs(x[0]) if x else None
+                if x and tbl == "da_notes" and x[1] and v is not None and v < abs(x[1]) * 0.999:
+                    # 2026-12-22 사용자 '분기 EBITDA<영업이익 207건 바로 착수': 주석 변동표 합계가 유형자산 감가상각비보다 작음(무형·사용권만 합계로 저장 — HL만도 별도 2026 3Q 합계 112억 vs 유형 471·무형 112·사용권 71억)
+                    #   → 합계 대신 구성요소 합(유형+무형+사용권). 반기 합계(311+74+47=433억)도 같은 방식이라 기간 간 일관
+                    v = sum(abs(c) for c in x[1:] if c)
+                cands.append((tbl, v))
             except Exception:  # noqa
                 cands.append((tbl, None))
         # 상식 점검(2026-10-26 HL D&I 2026 반기: 주석 변동표 오독으로 상각비 3,195억(실제 약 90억) → EBITDA 왜곡):
@@ -658,6 +663,15 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
                 ofs_da = abs(_o[0]) if _o and _o[0] else None
             except Exception:  # noqa
                 ofs_da = None
+        prev_cum = None                                # 같은 해 앞 분기 누적 상각비(3Q→반기, 반기→1Q)
+        _pv = {"11014": "11012", "11012": "11013"}.get(reprt_code)
+        if _pv:
+            try:
+                _p = con.execute("SELECT da FROM fin_kpi WHERE corp_code=? AND fs_div=? AND bsns_year=? AND reprt_code=? AND da IS NOT NULL",
+                                 (corp_code, fs_div, bsns_year, _pv)).fetchone()
+                prev_cum = abs(_p[0]) if _p and _p[0] else None
+            except Exception:  # noqa
+                prev_cum = None
         k["da"] = None
         rejects = []                                   # (src, v, 사유) — 왜 비었는지 추적용(2026-10-30: AI 보완 1,188건이 사이트에 안 보임)
         def _bad(src, v):
@@ -676,6 +690,8 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
             _m = {"11013": 3, "11012": 6, "11014": 9}.get(reprt_code)
             if _m and pa and src != "본문" and v > abs(pa) * _m / 12 * 1.8:
                 return f"분기누적>직전연간×{_m}/12×1.8(ref {abs(pa):.0f})"   # 2026-12-22 강남제비스코 별도 2026 1분기 154억(XBRL 유형자산 변동표 오독) vs 직전 연간 160억
+            if prev_cum and src != "본문" and v < prev_cum * 0.98:
+                return f"누적<앞분기누적(앞 {prev_cum:.0f})"   # 2026-12-22: 3Q 누적이 반기 누적보다 작으면 분기 상각비가 음수(EBITDA<영업이익) → 틀린 출처, 다음 후보
             if ofs_da and src != "본문" and v < ofs_da * 0.9:
                 return f"연결<별도×0.9(별도 {ofs_da:.0f})"
             if reprt_code != "11011" and pa and abs(v - pa) <= pa * 0.003:
@@ -947,7 +963,9 @@ def backfill_rcept(con, corp_codes=None):
 
 def rebuild_kpi_all(con):
     """fin_raw에서 fin_kpi 전부 재계산 (DART 호출 없음). KPI 정의 변경 시 사용"""
-    keys = con.execute("SELECT DISTINCT corp_code, bsns_year, reprt_code FROM fin_raw").fetchall()
+    keys = con.execute("""SELECT DISTINCT corp_code, bsns_year, reprt_code FROM fin_raw
+                          ORDER BY corp_code, bsns_year, CASE reprt_code WHEN '11011' THEN 0 WHEN '11013' THEN 1 WHEN '11012' THEN 2 ELSE 3 END""").fetchall()
+    # 2026-12-22: 같은 해 연간(상한 기준) → 1Q → 반기 → 3Q 순으로 계산해야 '누적<앞분기누적' 점검이 방금 계산한 앞 분기 값과 비교됨
     for r in keys:
         build_kpi(con, r["corp_code"], r["bsns_year"], r["reprt_code"])
     return len(keys)
