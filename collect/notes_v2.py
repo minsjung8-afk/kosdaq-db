@@ -554,6 +554,9 @@ def build_direct(con):
     if con.execute("SELECT name FROM sqlite_master WHERE name='notes_annual'").fetchone():
         srcs.append("SELECT corp_code, rcept_no, report_nm, secs_j FROM notes_annual WHERE secs_j IS NOT NULL")
     seen, keys, n = set(), set(), 0
+    # 2026-12-24 태림페이퍼 등: 보관 주석(notes_annual)의 연결감사보고서 절이 예전 분류(별도)로 남아 있어 별도 칸에 연결 상각비(1,046억)가 들어감
+    #   → 그 접수번호가 같은 기간 다른 구분의 보고서이고 자기 구분 보고서가 아니면 저장하지 않음
+    rc_of = {(r[0], r[1], r[2], r[3]): r[4] for r in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div, rcept_no FROM fin_kpi WHERE rcept_no IS NOT NULL")}
     for sql in srcs:
         for cc, rn, rnm, blob in con.execute(sql).fetchall():
             try:
@@ -566,6 +569,8 @@ def build_direct(con):
             for fs in ("CFS", "OFS"):
                 k = (cc, y, rc, fs)
                 if k in seen:
+                    continue
+                if rc_of.get((cc, y, rc, "CFS" if fs == "OFS" else "OFS")) == rn and rc_of.get(k) != rn:
                     continue
                 v, how = direct_from_secs(secs, fs, rc != "11011")
                 if not v:
@@ -1214,6 +1219,15 @@ def fix_1224(con, force=False):
     if not force and con.execute("SELECT 1 FROM da_fix_done WHERE name='1224'").fetchone():
         print("[da_fix1224] 이미 실행됨 — 건너뜀", flush=True)
         return 0
+    # 잘못된 칸에 든 행 때문에 덮어써진 그 구분 보고서는 시도 기록을 지워 다시 읽게 함
+    redo = [r[0] for r in con.execute("""SELECT DISTINCT m.rcept_no FROM da_direct d
+              JOIN fin_kpi o ON o.corp_code=d.corp_code AND o.bsns_year=d.bsns_year AND o.reprt_code=d.reprt_code AND o.fs_div<>d.fs_div AND o.rcept_no=d.rcept_no
+              JOIN fin_kpi m ON m.corp_code=d.corp_code AND m.bsns_year=d.bsns_year AND m.reprt_code=d.reprt_code AND m.fs_div=d.fs_div
+              WHERE m.rcept_no IS NOT NULL AND m.rcept_no<>d.rcept_no AND m.rcept_no NOT LIKE '%:%'""")]
+    con.execute("CREATE TABLE IF NOT EXISTS da_dtry (rcept_no TEXT PRIMARY KEY, n INTEGER, at TEXT)")
+    con.executemany("DELETE FROM da_dtry WHERE rcept_no=?", [(x,) for x in redo])
+    print(f"[da_fix1224] 다른 구분 보고서 값이 든 직접값 {len(redo)}건 → 정리", flush=True)
+    fix_1222(con, force=True)
     chg = build_direct(con)
     from financials import rebuild_kpi_all
     print("[da_fix1224] KPI 전체 재계산:", rebuild_kpi_all(con), "건", flush=True)   # 상식 점검 규칙도 바뀌어 전 기간 재계산 필요
