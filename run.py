@@ -45,6 +45,11 @@ def publish(tag):
     except Exception as e:  # noqa
         print(f"[chain] 사이트 반영 생략({tag}): DB 확인 실패 {e}", flush=True); return
     t0 = time.time()
+    try:                                       # 2026-12-24: 중간 반영 전에도 상각비 급변 점검
+        import da_guard
+        _c = connect(); da_guard.check(_c); _c.close()
+    except Exception as e:  # noqa
+        print(f"[da_guard] 점검 실패: {e}", flush=True)
     try:
         subprocess.run([sys.executable, str(Path(__file__).resolve()), "site"], check=True, stdout=subprocess.DEVNULL, timeout=900)
         subprocess.run(["npx", "--yes", "wrangler@3", "pages", "deploy", "site", "--project-name", "kosdaq-db", "--branch", "main",
@@ -122,7 +127,7 @@ def record_usage(con, job):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("job", choices=["init", "fin", "kpi", "biz", "mezz", "price", "rating", "news", "kind", "hk", "analyze", "summarize", "profile", "site", "all", "delta", "daily", "catchup", "unlisted", "quarters", "subst", "fin_fast", "rating_fix", "da", "chain", "fin_ofs", "fin_yoy", "notes_struct", "newlist", "notes", "invest", "da_notes", "rawdump", "unlisted_add", "audit_fs", "coverage", "review", "rating_valid", "interim_doc", "filer_scan", "fin_ai", "audit_scan", "da_backfill", "da_ai", "da_fix1235", "da_fix1222", "da_fix1224", "periodic_new", "verify", "short_fy", "review_points", "newlist_fill", "ifsr", "dividend"])
+    ap.add_argument("job", choices=["init", "fin", "kpi", "biz", "mezz", "price", "rating", "news", "kind", "hk", "analyze", "summarize", "profile", "site", "all", "delta", "daily", "catchup", "unlisted", "quarters", "subst", "fin_fast", "rating_fix", "da", "chain", "fin_ofs", "fin_yoy", "notes_struct", "newlist", "notes", "invest", "da_notes", "rawdump", "unlisted_add", "audit_fs", "coverage", "review", "rating_valid", "interim_doc", "filer_scan", "fin_ai", "audit_scan", "da_backfill", "da_ai", "da_fix1235", "da_fix1222", "da_fix1224", "da_accept", "da_guard", "periodic_new", "verify", "short_fy", "review_points", "newlist_fill", "ifsr", "dividend"])
     ap.add_argument("--limit", type=int)
     ap.add_argument("--min-equity", type=float, help="unlisted_add 감사보고서: 자본총계 하한(억원) — 2026-11-18 사용자 '3천억 이상부터 asap'")
     ap.add_argument("--year", type=int, default=__import__("datetime").date.today().year)
@@ -2027,6 +2032,13 @@ def main():
         import build_site
         build_site.build()
 
+    if a.job == "da_accept":                  # 보류된 상각비 변화를 사람이 확인한 뒤 새 기준으로 확정(2026-12-24)
+        __import__("da_guard").accept(con)
+    elif a.job not in ("site", "rawdump"):     # 사이트 빌드(DB 업로드 뒤 실행) 전에 결과를 DB에 남김
+        try:
+            con.commit(); __import__("da_guard").check(con)
+        except Exception as e:  # noqa
+            print(f"[da_guard] 점검 실패: {e}", flush=True)
     record_usage(con, a.job)
     fails = con.execute("SELECT job, COUNT(*) n FROM fetch_log WHERE status='fail' GROUP BY job").fetchall()
     if fails:
