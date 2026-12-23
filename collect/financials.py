@@ -574,6 +574,31 @@ _FALLBACK_RE = {
 _DA_SRC_COL = {"ok": False}
 
 
+_DA_MANUAL = None
+
+
+def _da_manual(con):
+    """da_manual.json(저장소 루트) → {(corp_code, 연도, 보고서코드, fs): 상각비(원)}. 종목코드로 적힌 항목은 company 표로 corp_code 변환.
+    값은 DART 원문(현금흐름표·주석)을 직접 읽어 확인한 것만 넣는다(추정값 금지)."""
+    global _DA_MANUAL
+    if _DA_MANUAL is None:
+        _DA_MANUAL = {}
+        try:
+            import json as _j
+            from pathlib import Path as _P
+            f = _P(__file__).resolve().parent.parent / "da_manual.json"
+            for e in (_j.loads(f.read_text(encoding="utf-8")).get("items") or []) if f.exists() else []:
+                cc = e.get("corp_code")
+                if not cc and e.get("stock_code"):
+                    r = con.execute("SELECT corp_code FROM company WHERE stock_code=?", (e["stock_code"],)).fetchone()
+                    cc = r[0] if r else None
+                if cc and e.get("da"):
+                    _DA_MANUAL[(cc, str(e["year"]), e["reprt"], e["fs"])] = float(e["da"])
+        except Exception as ex:  # noqa
+            print("[kpi] da_manual.json 읽기 실패:", ex)
+    return _DA_MANUAL
+
+
 def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
     if not _DA_SRC_COL["ok"]:
         for _ddl in ("ALTER TABLE fin_kpi ADD COLUMN da_src TEXT", "ALTER TABLE fin_kpi ADD COLUMN pretax REAL",
@@ -766,6 +791,12 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
                 and (not av[2] or av[0] >= av[2] * 0.99) and not _bad("da_ai_verify", av[0])):
             rejects.append((k.get("da_src"), k["da"], f"AI 원문 판정으로 정정({av[0]:.0f})"))
             k["da"], k["da_src"] = av[0], "da_ai_verify"
+        _mv = _da_manual(con).get((corp_code, str(bsns_year), reprt_code, fs_div))
+        if _mv is not None:
+            # 2026-12-23 사용자 승인('그렇게 해'): DART 원문을 사람이 직접 읽어 확인한 상각비(da_manual.json) — 자동 후보·상식 점검보다 우선
+            if k.get("da") is not None and abs(k["da"] - _mv) > _mv * 0.005:
+                rejects.append((k.get("da_src"), k["da"], f"원문확인값으로 교체({_mv:.0f})"))
+            k["da"], k["da_src"] = _mv, "원문확인"
         if k.get("da_src") == "da_notes":
             try:
                 ns = con.execute("SELECT src FROM da_notes WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", (corp_code, bsns_year, reprt_code, fs_div)).fetchone()
