@@ -153,7 +153,7 @@ def _quarters(con, cc):
         yy = int(y) + (1 if mm <= acc else 0)
         return f"{str(yy)[2:]}.{mm:02d}"
     for fs in ("CFS", "OFS"):
-        rows = q(con, "SELECT bsns_year, reprt_code, revenue, op_income, ebitda, net_borrowings, cogs, rcept_no FROM fin_kpi WHERE corp_code=? AND fs_div=? ORDER BY bsns_year, reprt_code", cc, fs)
+        rows = q(con, "SELECT bsns_year, reprt_code, revenue, op_income, ebitda, net_borrowings, cogs, rcept_no, da, da_src FROM fin_kpi WHERE corp_code=? AND fs_div=? ORDER BY bsns_year, reprt_code", cc, fs)
         if not rows:
             continue
         by = {(r["bsns_year"], r["reprt_code"]): r for r in rows}
@@ -182,6 +182,12 @@ def _quarters(con, cc):
                 _e, _o = diff("ebitda"), diff("op_income")
                 if _e is not None and _o is not None and _e - _o < -5e7:
                     _e = None   # 2026-12-22 사용자 '다른 회사도 이런 데가 많다': 누적 상각비가 앞 분기보다 줄어 분기 상각비가 음수(=EBITDA<영업이익, 상장사 207건)면 기간 간 출처가 달라 틀린 값 → 보여주지 않음(LTM도 빈칸)
+                # 2026-12-24 제일기획 26.3Q 547억·대상 25.4Q 38억: 한쪽 누적에만 사용권 상각비가 들어 있음 → 월평균이 20% 넘게 다르면 그 분기는 비움(보고서를 다시 읽어 기준이 맞으면 자동으로 채워짐)
+                if _e is not None and qn != "1" and prevc and r["da"] and prevc["da"]:
+                    if ("사용권포함" in (r["da_src"] or "")) != ("사용권포함" in (prevc["da_src"] or "")) and "원문확인" not in (r["da_src"] or "") + (prevc["da_src"] or ""):
+                        _a, _b = r["da"] / int(qn), prevc["da"] / (int(qn) - 1)
+                        if abs(_a - _b) > max(abs(_a), abs(_b)) * 0.2:
+                            _e = None
                 qs.append({"label": qlabel(y, qn), "rev": diff("revenue"), "op": _o, "ebitda": _e, "cogs": diff("cogs"), "nd": r["net_borrowings"], "_y": y, "_q": qn})
                 # 기준이 다른 쪽이 이번 행이면 다음 분기 차감에도 쓰지 않음(24.3Q 전기 열 → 24.4Q = 연간 − 3Q도 틀림)
                 prevc = None if (mixed and ((not (r["rcept_no"] or "")) or (r["rcept_no"] or "").endswith(":전기"))) else r
@@ -1638,6 +1644,11 @@ def _split_low(pool):
 
 def build():
     con = connect()
+    try:
+        from collect import da_guard
+        da_guard.apply_hold(con)                                    # 2026-12-24: 상각비가 한꺼번에 크게 바뀌어 보류된 칸은 직전 값으로
+    except Exception as e:  # noqa
+        print("[da_guard] 보류 적용 실패:", e, flush=True)
     if SITE.exists():
         shutil.rmtree(SITE)
     (SITE / "data" / "c").mkdir(parents=True)
