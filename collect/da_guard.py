@@ -1,0 +1,121 @@
+"""상각비(EBITDA) 배포 전 비교 + 정답표 점검 — 2026-12-24 사용자 승인('그렇게 해').
+배경: 12/24 새벽 정리 작업이 비상장사 별도 칸에 연결 상각비를 넣어(태림페이퍼 별도 154→1,046억) 30분간 사이트에 노출됨.
+- check(con): 직전 기준값(da_snap)과 현재 fin_kpi를 비교. 한꺼번에 많이 바뀌면 바뀐 칸을 da_hold에 넣음 → 사이트에는 직전 값이 나감(시세·대용가 등 나머지는 정상 반영)
+- apply_hold(con): 사이트 빌드용 연결에서만 직전 값으로 바꿔 보여줌(DB 원본은 그대로)
+- accept(con): 사람이 보고 맞으면 새 값을 기준으로 확정(run.py da_accept)
+"""
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MAX_COS = 100        # 상각비가 30% 넘게 바뀐 회사 수 상한(평소 하룻밤 수십 사)
+MAX_SAME = 20        # 별도 상각비가 연결과 똑같아진 칸 수 상한(연결 값이 별도 칸에 들어간 흔적)
+ROU = "사용권포함"
+
+
+def _ensure(con):
+    con.execute("CREATE TABLE IF NOT EXISTS da_snap (corp_code TEXT, bsns_year TEXT, reprt_code TEXT, fs_div TEXT, da REAL, src TEXT, PRIMARY KEY (corp_code, bsns_year, reprt_code, fs_div))")
+    con.execute("CREATE TABLE IF NOT EXISTS da_hold (corp_code TEXT, bsns_year TEXT, reprt_code TEXT, fs_div TEXT, da REAL, src TEXT, new_da REAL, why TEXT, PRIMARY KEY (corp_code, bsns_year, reprt_code, fs_div))")
+    con.execute("CREATE TABLE IF NOT EXISTS da_guard_at (k TEXT PRIMARY KEY, at TEXT)")
+
+
+def _cur(con):
+    return {(r[0], r[1], r[2], r[3]): (r[4], r[5] or "", r[6]) for r in
+            con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div, da, da_src, revenue FROM fin_kpi")}
+
+
+def _save(con, cur):
+    con.execute("DELETE FROM da_snap")
+    con.executemany("INSERT INTO da_snap VALUES (?,?,?,?,?,?)", [(*k, v[0], v[1]) for k, v in cur.items()])
+    con.execute("INSERT OR REPLACE INTO da_guard_at VALUES ('snap', datetime('now'))")
+
+
+def golden(con):
+    """정답표(golden_da.json) → [(키, 이름, 정답)] — DART 원문에서 직접 확인한 값"""
+    f = ROOT / "golden_da.json"
+    if not f.exists():
+        return []
+    out = []
+    for e in json.loads(f.read_text(encoding="utf-8"))["items"]:
+        r = con.execute("SELECT corp_code FROM company WHERE stock_code=?", (e["stock_code"],)).fetchone()
+        if r:
+            out.append(((r[0], str(e["year"]), e["reprt"], e["fs"]), e["name"], float(e["da"])))
+    return out
+
+
+def check(con):
+    """→ 보류한 칸 수"""
+    _ensure(con)
+    cur = _cur(con)
+    snap = {(r[0], r[1], r[2], r[3]): (r[4], r[5] or "") for r in con.execute("SELECT * FROM da_snap")}
+    if not snap:
+        _save(con, cur); con.commit()
+        print(f"[da_guard] 기준값 최초 저장 {len(cur)}칸", flush=True)
+        return 0
+    cos = {k[0] for k in snap}
+    big, same, rou = {}, {}, 0
+    for k, (v, src, rev) in cur.items():
+        o = snap.get(k)
+        if v and o and o[0] and "원문확인" not in src and abs(v - o[0]) > max(abs(o[0]) * 0.3, 3e8):
+            if ROU in src and ROU not in o[1] and abs(o[0]) < abs(v) <= abs(o[0]) * 3:
+                rou += 1                      # 사용권 상각비가 새로 포함된 정상 변화
+            else:
+                big[k] = f"{o[0]/1e8:.0f}→{v/1e8:.0f}억"
+        if k[3] == "OFS" and v and abs(v) > 3e8 and k[0] in cos and not (o and o[0] == v):
+            c = cur.get((k[0], k[1], k[2], "CFS"))
+            if c and c[0] == v and rev and c[2] and abs(rev - c[2]) > abs(c[2]) * 0.05:
+                same[k] = "별도가 연결과 동일"
+    hold = {}
+    ncos = len({k[0] for k in big})
+    if ncos > MAX_COS:
+        hold.update(big)
+    if len(same) > MAX_SAME:
+        hold.update(same)
+    bad = 0
+    for k, nm, g in golden(con):
+        v = (cur.get(k) or (None,))[0]
+        if v is not None and abs(v - g) <= g * 0.02:
+            continue
+        bad += 1
+        print(f"[da_guard] 정답표 불일치: {nm} {k[1]}/{k[2]}/{k[3]} 정답 {g/1e8:.1f}억 · 현재 {'빈칸' if v is None else f'{v/1e8:.1f}억'}", flush=True)
+        o = (snap.get(k) or (None,))[0]
+        if v is not None and o is not None and abs(o - g) <= g * 0.02:
+            hold[k] = "정답표와 달라짐"
+    con.execute("DELETE FROM da_hold")
+    for k, why in hold.items():
+        o = snap.get(k) or (None, "")
+        con.execute("INSERT INTO da_hold VALUES (?,?,?,?,?,?,?,?)", (*k, o[0], o[1], cur[k][0], why))
+    print(f"[da_guard] 30% 넘게 바뀐 회사 {ncos}사({len(big)}칸, 상한 {MAX_COS}사) · 별도=연결 {len(same)}칸(상한 {MAX_SAME}) · 사용권 포함 전환 {rou}칸 · 정답표 불일치 {bad}건 → 보류 {len(hold)}칸", flush=True)
+    if hold:
+        nm = dict(con.execute("SELECT corp_code, corp_name FROM company").fetchall())
+        print("::warning::상각비가 한꺼번에 많이 바뀌어 사이트에는 직전 값을 유지함 — 확인 후 맞으면 run.py da_accept", flush=True)
+        for k, why in list(hold.items())[:60]:
+            print(f"[da_guard]   보류 {nm.get(k[0], k[0])} {k[1]}/{k[2]}/{k[3]} {why}", flush=True)
+    elif con.execute("SELECT 1 FROM da_guard_at WHERE k='snap' AND at < datetime('now','-20 hours')").fetchone():
+        _save(con, cur)                       # 하루 단위로만 기준 갱신 — 한 작업 안에서 조금씩 나눠 바뀌어도 누적으로 잡히게
+    con.commit()
+    return len(hold)
+
+
+def accept(con):
+    _ensure(con)
+    n = con.execute("SELECT COUNT(*) FROM da_hold").fetchone()[0]
+    con.execute("DELETE FROM da_hold"); _save(con, _cur(con)); con.commit()
+    print(f"[da_guard] 보류 {n}칸 승인 — 현재 값을 새 기준으로 저장", flush=True)
+
+
+def apply_hold(con):
+    """사이트 빌드 연결에만 적용: 같은 이름의 임시 표가 원본 fin_kpi를 가림"""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name='da_hold'").fetchone():
+        return 0
+    h = con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div, da, src FROM da_hold").fetchall()
+    if not h:
+        return 0
+    con.execute("CREATE TEMP TABLE fin_kpi AS SELECT * FROM main.fin_kpi")
+    con.execute("CREATE INDEX temp.ix_fk ON fin_kpi (corp_code, fs_div, bsns_year, reprt_code)")
+    for cc, y, rc, fs, da, src in h:
+        con.execute("""UPDATE temp.fin_kpi SET interest_cover=CASE WHEN ?1 IS NOT NULL AND ebitda<>0 THEN ROUND(interest_cover*(op_income+?1)/ebitda,1) END,
+                       nd_ebitda=CASE WHEN op_income+?1>0 THEN ROUND(net_borrowings/(op_income+?1),1) END, ebitda=op_income+?1, da=?1, da_src=?2
+                       WHERE corp_code=?3 AND bsns_year=?4 AND reprt_code=?5 AND fs_div=?6""", (da, src, cc, y, rc, fs))
+    print(f"[da_guard] 사이트에 직전 상각비 유지 {len(h)}칸", flush=True)
+    return len(h)

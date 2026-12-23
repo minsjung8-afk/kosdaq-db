@@ -694,7 +694,7 @@ def direct_backfill(con, years=4, limit=None, budget_sec=None, workers=8, dry=Fa
     # 2026-12-23: 사용권 상각비가 성격별 표에 빠지는 회사(CF_ROU가 한 번이라도 나온 회사)는 수정 전에 '성격별'로 읽은 과거 보고서를 한 번 다시 읽음 — 기간마다 기준이 섞이지 않게
     rou_cos = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM da_direct WHERE how=?", (CF_ROU,))}
     rou_rn = {r[0] for r in con.execute("""SELECT DISTINCT d.rcept_no FROM da_direct d LEFT JOIN da_dtry t ON t.rcept_no=d.rcept_no
-                WHERE d.how='성격별' AND d.at < ? AND d.rcept_no NOT LIKE '%:%' AND (t.at IS NULL OR t.at < ?)""", (DA_FIX2_AT, DA_FIX2_AT))}
+                WHERE d.how='성격별' AND d.at < ? AND d.rcept_no NOT LIKE '%:%' AND (t.at IS NULL OR t.at < ?)""", (DA_FIX2_KST, DA_FIX2_AT))}
     redo = lambda rn, cc: (rn in tried_old and cc in audit_cos) or (rn in old_nat and rn not in tried_new) or (cc in rou_cos and rn in rou_rn)
     todo, seen = [], set()
     body = {}                                              # (cc,y,rc) → 모든 구분이 현금흐름표 본문 값인지(본문은 1,700여 행 대조에서 오류 약 1% → DART 호출 아끼려 제외)
@@ -870,6 +870,7 @@ _RPT_ANN = r"(사업보고서|(연결)?감사보고서)\s*\({y}\.\d{{2}}\)"
 _RPT_INT = {"11012": "06", "11013": "03", "11014": "09"}
 DIAG = {}
 CF_ROU = "현금흐름(사용권포함)"
+DA_FIX2_KST = "2026-12-24 06:30"                           # 같은 시점, 한국시간 — da_direct.at은 러너 TZ=Asia/Seoul의 now()라 UTC와 비교하면 다시 읽을 보고서가 0건이 됨(12/24 발견)
 DA_FIX2_AT = "2026-12-23 21:00"                            # 소계 이중합산·사용권 누락 수정(UTC) — 12/24 00:10 야간 수집은 수정 전 코드라 그 뒤 시각
 DA_FIX_AT = "2026-12-21 06:00"                             # 상각비 파서 수정(판관비 표 제외·연결감사보고서 주석 구분) 시각(UTC) — 그 전 시도 기록은 감사보고서에 한해 무효
 _rn_nm = {}                                                # 접수번호 → 보고서명(DART 목록으로 찾은 경우) — 구분 판정용(2026-12-21)
