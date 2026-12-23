@@ -710,6 +710,8 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
                 nonlocal_ref = None              # 2026-10-31: 기준이 되는 직전 연간값 자체가 총자산 대비 0.02% 미만이면(HD현대 2023 연결 12억 — 오독) 기준으로 못 씀 → 점검 생략
             if nonlocal_ref and src != "본문" and not (nonlocal_ref / 8 <= v <= nonlocal_ref * 8):
                 return f"직전연간 1/8~8배 밖(ref {nonlocal_ref:.0f})"   # 본문(현금흐름표) 값은 기준 점검 없이 신뢰 — 점검은 주석 오독 방지용(2026-10-26 HL D&I). 1/4~4배는 연결범위 변동·리스 도입·기준값이 일부 항목뿐인 경우 806행을 잘못 버림(2026-10-31) → 1/8~8배(단위 오류 1,000배는 여전히 걸러짐)
+            if cap and reprt_code in ("11013", "11012") and v > cap / 1.05 * {"11013": 0.6, "11012": 0.9}[reprt_code] and not _agree(src, v):
+                return "같은해 연간 대비 과대(1Q>60%·반기>90%)"   # 2026-12-23 카카오페이 2025 반기 연결 XBRL 449억 vs 연간 495억 → 3Q 369억이 '누적<앞분기'로 빈칸
             if cap and v > cap and not _agree(src, v):   # 2026-12-23 삼성바이오로직스 2025 3Q 연결 5,205억(XBRL·주석·직접표 일치)이 틀린 연간값(3,699억) 상한에 걸려 빈칸
                 return f"같은해 연간 비율 초과(cap {cap:.0f})"
             _m = {"11013": 3, "11012": 6, "11014": 9}.get(reprt_code)
@@ -719,7 +721,7 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
                 return f"누적<앞분기누적(앞 {prev_cum:.0f})"   # 2026-12-22: 3Q 누적이 반기 누적보다 작으면 분기 상각비가 음수(EBITDA<영업이익) → 틀린 출처, 다음 후보
             if ofs_da and src != "본문" and v < ofs_da * 0.9:
                 return f"연결<별도×0.9(별도 {ofs_da:.0f})"
-            if reprt_code != "11011" and any(abs(v - x) <= x * 0.003 for x in _prev_ann):
+            if reprt_code != "11011" and any(abs(v - x) <= x * 0.0005 for x in _prev_ann) and not _agree(src, v):   # 2026-12-23 SK하이닉스 별도 2026 3Q 100,204억(주석·직접표 일치)이 2025 연간 주석값 100,040억과 0.16% 차로 오판 → 0.05%·출처 일치 시 제외
                 return "직전연간 후보와 동일(전기열)"   # 2026-12-23 LG이노텍 2025 반기 연결 XBRL 10,457억 = 2024 연간 XBRL값(KPI는 직접표 12,800억이라 못 잡음) → 3Q 8,628억이 '누적<앞분기'로 빈칸
             if reprt_code != "11011" and pa and abs(v - pa) <= pa * 0.003:
                 return "직전연간과 동일(전기열)"   # 분기·반기 값이 직전 연간과 똑같으면 전기(연간) 열을 읽은 것(2026-10-29 CJ대한통운 별도 2026 반기 1,996억 = 2025 연간)
