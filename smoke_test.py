@@ -104,4 +104,27 @@ import build_site  # noqa
 build_site.build()
 assert (ROOT / "site" / "data" / "c" / f"{SC}.json").exists()
 print("[OK] site/ 빌드")
+
+# 8) 상각비 정답 시험(2026-12-24): 원문 표 구조로 파서가 정답을 내는지 + 배포 전 비교가 급변을 막는지
+import notes_v2 as _nv, da_guard as _dg  # noqa
+_S = lambda t, rows, u, fs="CFS": {"fs": fs, "t": t, "blocks": [{"tbl": {"unit": u, "rows": rows}}]}
+_v, _ = _nv.direct_from_secs([_S("비용의 성격별 분류", [["", "공시금액"], ["원재료의 사용액", "4,449,221,988"], ["종업원급여", "2,445,829,559"], ["감가상각비 및 무형자산상각비", "924,679,415"], ["감가상각비", "883,549,830"], ["무형자산상각비", "41,129,585"]], 1000)], "CFS", False)
+assert abs(_v - 924679415000) < 1e6, ("삼성전기 2025 소계 이중합산", _v)
+_v, _h = _nv.direct_from_secs([_S("비용의 성격별 분류", [["", "공시금액"], ["감가상각 및 무형자산 상각", "127,909"]], 10**6), _S("현금흐름 정보", [["감가상각비", "120,321"], ["사용권자산상각비", "37,608"], ["무형자산상각비", "7,588"], ["투자부동산상각비", "411"]], 10**6)], "CFS", False)
+assert abs(_v - 165928e6) < 1e6 and "사용권" in _h, ("대상 2025 사용권 누락", _v, _h)
+_n0 = _dg.check(con)
+for _i in range(120):
+    con.execute("INSERT INTO company (corp_code, stock_code, corp_name, market) VALUES (?,?,?,'KOSPI')", (f"7{_i:07d}", f"7{_i:05d}", f"가드{_i}"))
+    for _fs, _da, _rv in (("CFS", 100e8, 1000e8), ("OFS", 15e8, 200e8)):
+        con.execute("INSERT INTO fin_kpi (corp_code,bsns_year,reprt_code,fs_div,revenue,op_income,da,ebitda,da_src) VALUES (?,'2025','11011',?,?,1e8,?,?,'본문')", (f"7{_i:07d}", _fs, _rv, _da, _da + 1e8))
+_dg.accept(con)
+assert _dg.check(con) == 0
+con.execute("UPDATE fin_kpi SET da=100e8, ebitda=101e8 WHERE fs_div='OFS' AND corp_code LIKE '7%'")   # 연결 값이 별도 칸에 들어간 사고 재현
+assert _dg.check(con) == 120
+_c2 = connect(); _dg.apply_hold(_c2)
+assert _c2.execute("SELECT da, ebitda FROM fin_kpi WHERE corp_code='70000000' AND fs_div='OFS'").fetchone()[:] == (15e8, 16e8)
+assert _c2.execute("SELECT da FROM main.fin_kpi WHERE corp_code='70000000' AND fs_div='OFS'").fetchone()[0] == 100e8
+_dg.accept(con); assert _dg.check(con) == 0
+print("[OK] 상각비 정답 시험·배포 전 비교")
+
 common.DB_PATH.unlink()
