@@ -1210,8 +1210,8 @@ def fix_1235(con, force=False):
 def fix_1224(con, force=False):
     """2026-12-23 상각비 정합성 점검(한 분기만 4배 이상·1/4 이하 244건) 원인 정리 — 1회, DART 0:
     보관된 주석(최신·연간)을 고친 파서로 다시 계산(소계 이중합산 제거, 사용권 상각비 포함)하고 바뀐 기간의 KPI를 다시 계산"""
-    con.execute("CREATE TABLE IF NOT EXISTS da_fix_done (k TEXT PRIMARY KEY, at TEXT)")
-    if not force and con.execute("SELECT 1 FROM da_fix_done WHERE k='1224'").fetchone():
+    con.execute("CREATE TABLE IF NOT EXISTS da_fix_done (name TEXT PRIMARY KEY, at TEXT, note TEXT)")
+    if not force and con.execute("SELECT 1 FROM da_fix_done WHERE name='1224'").fetchone():
         print("[da_fix1224] 이미 실행됨 — 건너뜀", flush=True)
         return 0
     chg = build_direct(con)
@@ -1219,7 +1219,7 @@ def fix_1224(con, force=False):
     print("[da_fix1224] KPI 전체 재계산:", rebuild_kpi_all(con), "건", flush=True)   # 상식 점검 규칙도 바뀌어 전 기간 재계산 필요
     for k, b, a in chg[:40]:
         print(f"[da_fix1224]   {'/'.join(k)}: {(b[0] or 0)/1e8:.1f}({b[1]}) → {(a[0] or 0)/1e8:.1f}({a[1]})", flush=True)
-    con.execute("INSERT OR REPLACE INTO da_fix_done VALUES ('1224', datetime('now'))")
+    con.execute("INSERT OR REPLACE INTO da_fix_done VALUES ('1224', datetime('now'), ?)", (f'상각비 바뀜 {len(chg)}행',))
     con.commit()
     return len(chg)
 
