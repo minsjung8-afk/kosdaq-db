@@ -706,7 +706,8 @@ def main():
                                             markets=(set(a.market) if "--market" in sys.argv else None))   # --type 등급: 등급 보유사만 · --market을 명시했을 때만 시장 필터(기본값은 비상장 포함 전체)
     if a.job == "da_backfill":                # 2026-10-29: 지난 연도·지난 분기 상각비 보강(EBITDA 공백) — 빈 행의 보고서 원문 1콜씩, DART만
         import notes_v2
-        notes_v2.backfill(con, limit=a.limit, codes=set(ccs) if a.codes else None)
+        notes_v2.backfill(con, limit=a.limit, codes=set(ccs) if a.codes else None,
+                          budget_sec=None if a.codes else 150 * 60)   # 2026-12-23: 매일 10:20 정기 실행 — 워크플로 240분 제한·다른 정기 작업과 겹치지 않게 150분
     if a.job == "rawdump" and a.type == "정기반영":   # 2026-12-02 DB캐피탈 3분기 미반영 진단: 회사별 정기보고서 반영 큐 상태와 fin_raw 보유 기간
         for cc, sc in pairs:
             nm = con.execute("SELECT corp_name FROM company WHERE corp_code=?", (cc,)).fetchone()
