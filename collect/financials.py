@@ -684,9 +684,19 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
                 _others.append(("da_direct", _dx[0]))
         except Exception:  # noqa
             pass
+        _prev_ann = []                                 # 직전 사업연도 연간 상각비 — KPI 값뿐 아니라 모든 출처 후보(전기열 판별용)
+        if reprt_code != "11011":
+            for _t in ("fin_kpi", "da_xbrl", "da_notes", "da_direct"):
+                try:
+                    _r = con.execute(f"SELECT da FROM {_t} WHERE corp_code=? AND bsns_year=? AND reprt_code='11011' AND fs_div=? AND da > 0",
+                                     (corp_code, str(int(bsns_year) - 1), fs_div)).fetchone()
+                    if _r and _r[0]:
+                        _prev_ann.append(abs(_r[0]))
+                except Exception:  # noqa
+                    pass
         def _agree(src, v):
             """다른 출처(XBRL·주석 변동표·주석 직접표) 값이 ±3% 안에서 같으면 독립 확인된 값 — 합병 등으로 실제로 커진 경우(2026-12-22 HD건설기계 반기 1,282억: XBRL·주석 일치)"""
-            return any(t != src and abs(x - v) <= v * 0.03 for t, x in _others)
+            return any(t != src and abs(x - v) <= v * 0.05 for t, x in _others)   # 2026-12-23 에코프로비엠 2025 3Q: XBRL 840·주석 814억(3.2% 차) → 5%
         k["da"] = None
         rejects = []                                   # (src, v, 사유) — 왜 비었는지 추적용(2026-10-30: AI 보완 1,188건이 사이트에 안 보임)
         def _bad(src, v):
@@ -700,15 +710,17 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
                 nonlocal_ref = None              # 2026-10-31: 기준이 되는 직전 연간값 자체가 총자산 대비 0.02% 미만이면(HD현대 2023 연결 12억 — 오독) 기준으로 못 씀 → 점검 생략
             if nonlocal_ref and src != "본문" and not (nonlocal_ref / 8 <= v <= nonlocal_ref * 8):
                 return f"직전연간 1/8~8배 밖(ref {nonlocal_ref:.0f})"   # 본문(현금흐름표) 값은 기준 점검 없이 신뢰 — 점검은 주석 오독 방지용(2026-10-26 HL D&I). 1/4~4배는 연결범위 변동·리스 도입·기준값이 일부 항목뿐인 경우 806행을 잘못 버림(2026-10-31) → 1/8~8배(단위 오류 1,000배는 여전히 걸러짐)
-            if cap and v > cap:
+            if cap and v > cap and not _agree(src, v):   # 2026-12-23 삼성바이오로직스 2025 3Q 연결 5,205억(XBRL·주석·직접표 일치)이 틀린 연간값(3,699억) 상한에 걸려 빈칸
                 return f"같은해 연간 비율 초과(cap {cap:.0f})"
             _m = {"11013": 3, "11012": 6, "11014": 9}.get(reprt_code)
             if _m and pa and src != "본문" and v > abs(pa) * _m / 12 * 1.8 * growth and not _agree(src, v):
                 return f"분기누적>직전연간×{_m}/12×1.8(ref {abs(pa):.0f})"   # 2026-12-22 강남제비스코 별도 2026 1분기 154억(XBRL 유형자산 변동표 오독) vs 직전 연간 160억
-            if prev_cum and src != "본문" and v < prev_cum * 0.98:
+            if prev_cum and src != "본문" and v < prev_cum * 0.98 and not _agree(src, v):
                 return f"누적<앞분기누적(앞 {prev_cum:.0f})"   # 2026-12-22: 3Q 누적이 반기 누적보다 작으면 분기 상각비가 음수(EBITDA<영업이익) → 틀린 출처, 다음 후보
             if ofs_da and src != "본문" and v < ofs_da * 0.9:
                 return f"연결<별도×0.9(별도 {ofs_da:.0f})"
+            if reprt_code != "11011" and any(abs(v - x) <= x * 0.003 for x in _prev_ann):
+                return "직전연간 후보와 동일(전기열)"   # 2026-12-23 LG이노텍 2025 반기 연결 XBRL 10,457억 = 2024 연간 XBRL값(KPI는 직접표 12,800억이라 못 잡음) → 3Q 8,628억이 '누적<앞분기'로 빈칸
             if reprt_code != "11011" and pa and abs(v - pa) <= pa * 0.003:
                 return "직전연간과 동일(전기열)"   # 분기·반기 값이 직전 연간과 똑같으면 전기(연간) 열을 읽은 것(2026-10-29 CJ대한통운 별도 2026 반기 1,996억 = 2025 연간)
             return None
