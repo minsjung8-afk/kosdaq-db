@@ -709,6 +709,27 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
                 _others.append(("da_direct", _dx[0]))
         except Exception:  # noqa
             pass
+        # 2026-12-23 KT·NAVER 2025 반기·3Q, 2026 1Q: XBRL 분기 보고서의 유형자산 감가상각비가 여러 기간에 원 단위까지 똑같음(직전 연간 열을 읽음 — KT 별도 24,647억)
+        #   → 같은 회사·구분의 다른 기간과 구성요소 금액이 완전히 같으면 그 분기 XBRL 값은 버림(총액만 비교하던 전기열 점검은 사용권만 바뀌면 못 잡음)
+        stale_x = False
+        if reprt_code != "11011":
+            try:
+                _c = con.execute("SELECT dep, amort, rou FROM da_xbrl WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=? AND da IS NOT NULL",
+                                 (corp_code, bsns_year, reprt_code, fs_div)).fetchone()
+                for _i, _col in enumerate(("dep", "amort", "rou")):
+                    if _c and _c[_i] and abs(_c[_i]) >= 1e8 and con.execute(
+                            f"SELECT 1 FROM da_xbrl WHERE corp_code=? AND fs_div=? AND {_col}=? AND NOT (bsns_year=? AND reprt_code=?) LIMIT 1",
+                            (corp_code, fs_div, _c[_i], bsns_year, reprt_code)).fetchone():
+                        stale_x = True
+            except Exception:  # noqa
+                pass
+        _dv = next((x for t, x in _others if t == "da_direct"), None)
+        _nsrc = None
+        try:
+            _r = con.execute("SELECT src FROM da_notes WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", (corp_code, bsns_year, reprt_code, fs_div)).fetchone()
+            _nsrc = _r[0] if _r else None
+        except Exception:  # noqa
+            pass
         _prev_ann = []                                 # 직전 사업연도 연간 상각비 — KPI 값뿐 아니라 모든 출처 후보(전기열 판별용)
         if reprt_code != "11011":
             for _t in ("fin_kpi", "da_xbrl", "da_notes", "da_direct"):
@@ -727,6 +748,20 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
         def _bad(src, v):
             """상식 점검 — 통과하면 None, 걸리면 사유(2026-11-04: 주석 직접값 보정에도 같은 점검을 쓰려고 함수로 분리, 내용은 그대로)"""
             nonlocal_ref = ref
+            if src == "da_xbrl" and stale_x:
+                return "XBRL 구성요소가 다른 기간과 동일(전기열)"
+            if src != "본문" and any(t != src and x and abs(v - 2 * x) <= v * 0.006 for t, x in _others):
+                return "다른 출처의 정확히 2배(소계 이중합산)"   # 2026-12-23 삼성전기 2025 연결 18,494억 = 9,247억×2
+            if src == "da_notes" and _nsrc == "ai" and _dv and v > _dv * 1.5:
+                return "AI 추출값이 주석 직접값의 1.5배 초과"   # 2026-12-23 디케이티 별도 2026 반기 AI 84.5억(연결 금액) vs 직접표 12.5억
+            if src != "본문":
+                _lo = [x for t, x in _others if t != src and x]
+                if len(_lo) >= 2 and max(_lo) <= min(_lo) * 1.02 and v > max(_lo) * 3:
+                    return "나머지 두 출처가 일치하는 값의 3배 초과"   # 2026-12-23 펌텍코리아 2025 연결 XBRL 938억 vs 주석·직접표 139억
+            _mq = {"11013": 0.25, "11012": 0.5, "11014": 0.75}.get(reprt_code)
+            _ya = (cap / 1.05) if cap else pa
+            if _mq and _ya and src == "da_notes" and v < _ya * _mq * 0.35 and not _agree(src, v):
+                return f"연간 환산의 35% 미만(연간 {_ya:.0f})"   # 2026-12-23 삼양사 별도 2025 3Q 74억 vs 연간 492억(변동표 일부만 읽음) → 틀린 값 대신 빈칸
             if ta and v > ta * 0.25:
                 return "총자산25%초과"
             if ta and src != "본문" and v < ta * 0.000001:
