@@ -711,7 +711,7 @@ def main():
         import notes_v2
         _fx = False
         if not a.codes:                       # 2026-12-24: 정합성 정리가 아직 안 돌았으면 먼저(1회, 약 25분) — 그만큼 보강 시간을 줄임
-            _fx = not con.execute("SELECT name FROM sqlite_master WHERE name='da_fix_done'").fetchone() or not con.execute("SELECT 1 FROM da_fix_done WHERE k='1224'").fetchone()
+            _fx = not con.execute("SELECT name FROM sqlite_master WHERE name='da_fix_done'").fetchone() or not con.execute("SELECT 1 FROM da_fix_done WHERE name='1224'").fetchone()
             notes_v2.fix_1224(con)
         notes_v2.backfill(con, limit=a.limit, codes=set(ccs) if a.codes else None,
                           budget_sec=None if a.codes else (115 if _fx else 150) * 60)   # 2026-12-23: 매일 10:20 정기 실행 — 워크플로 240분 제한·다른 정기 작업과 겹치지 않게 150분
