@@ -301,6 +301,17 @@ _NAT_ROW = re.compile(r"(감가상각|상각비)")
 _NAT_EX = re.compile(r"(대손|손상|환입|충당|누계|합계|총계)")
 
 
+def _sum_da(vals):
+    """상각 행 합. 2026-12-23 삼성전기 2025 연결: '감가상각비 및 무형자산상각비 924,679'(소계) + '감가상각비 883,549' + '무형자산상각비 41,129'를 모두 더해 2배(18,494억, 실제 9,247억)
+    → 가장 큰 행이 나머지 행의 합과 같으면(±0.2%) 소계이므로 그 행만 쓴다"""
+    vals = [abs(v) for v in vals if v]
+    if len(vals) >= 3:
+        m = max(vals); rest = sum(vals) - m
+        if abs(m - rest) <= m * 0.002:
+            return m
+    return sum(vals)
+
+
 def _da_from_nature(tbl, interim=False):
     """'비용의 성격별 분류' 표 1개 → 상각비 합(원). 행: 감가상각비·무형자산상각비·사용권자산상각비·투자부동산상각비(대손상각비 제외).
     열: 머리글에 '누적'이 있으면 그 열(분기·반기 누적), 없으면 첫 숫자 열(당기). 2026-10-26 HL D&I 2026 반기 연결: 83.1+2.9+2.4=88.5억 확인"""
@@ -324,7 +335,7 @@ def _da_from_nature(tbl, interim=False):
                 if ti is not None:
                     ci, hlen = ti, len(hdr)
                 break
-    tot, hit = 0.0, False
+    vals = []
     for r in rows:
         if not r or not _NAT_ROW.search((r[0] or "").replace(" ", "")) or _NAT_EX.search((r[0] or "").replace(" ", "")):
             continue
@@ -340,8 +351,8 @@ def _da_from_nature(tbl, interim=False):
         else:                                          # '누적' 머리글이 없으면: 분기·반기에 '3개월' 열이 있을 때만 마지막 열(누적), 그 외엔 첫 열(당기·당반기 누적)
             v = nums[-1][1] if (interim and q3 and len(nums) >= 2) else nums[0][1]
         if v is not None:
-            tot += abs(v); hit = True
-    return tot * unit if hit and tot else None
+            vals.append(v)
+    return (_sum_da(vals) * unit) or None
 
 
 _SGA_SIG = re.compile(r"^(급여|직원급여|임원급여|퇴직급여|복리후생비|여비교통비|접대비|기업업무추진비|광고선전비|판매촉진비|운반비|지급수수료|경상연구개발비|대손상각비|통신비|세금과공과|보험료|소모품비|수선비|도서인쇄비|교육훈련비|차량유지비|수도광열비|견본비|판매수수료)$")
@@ -392,15 +403,15 @@ def _da_from_cf(tbl):
     """'현금흐름표' 주석의 '당기순이익 조정' 표 1개 → 상각비 합(원). 행: 감가상각비(에 대한 조정)·무형자산상각비·사용권자산상각비 등, 열: 첫 숫자 열(당기·당반기 누적).
     2026-10-29 동부건설 2026 반기: 현금흐름표 본문은 '영업에서 창출된 현금' 한 줄 · 변동표 없음 → 주석 37 '감가상각비에 대한 조정 7,408 + 무형자산상각비 255'(백만원)"""
     rows, unit = tbl["rows"], tbl.get("unit", 1) or 1
-    tot, hit = 0.0, False
+    vals = []
     for r in rows or []:
         nm = (r[0] or "").replace(" ", "") if r else ""
         if not _CF_ROW.search(nm) or _CF_EX.search(nm):
             continue
         nums = [_num(c) for c in r[1:] if _num(c) is not None]
         if nums:
-            tot += abs(nums[0]); hit = True
-    return tot * unit if hit and tot else None
+            vals.append(nums[0])
+    return (_sum_da(vals) * unit) or None
 
 
 def da_from_secs(secs, fs=None, interim=False, period_fix=True):
@@ -506,19 +517,30 @@ def _fix_unit(tbl):
 
 def direct_from_secs(secs, fs, interim):
     """주석의 '비용의 성격별 분류' > '현금흐름표 조정' 표에서 공시된 상각비 합(원) — (값, 'how') 또는 (None, None). 자산 변동표는 쓰지 않음(오독 위험)"""
+    got = {}
     for key, fn in (("성격별", lambda t: _da_from_nature(t, interim)), ("현금흐름", _da_from_cf)):
         for s in secs:
+            if key in got:
+                break
             if s.get("fs") != fs:
                 continue
             t = s.get("t", "").replace(" ", "")
-            if not (re.search(r"비용의성격|성격별", t) if key == "성격별" else "현금흐름" in t):
+            if not (re.search(r"비용의성격|성격별", t) if key == "성격별" else re.search(r"현금흐름|창출된현금", t)):
                 continue
             tbls = _nat_tables(s.get("blocks", []), s.get("t", "")) if key == "성격별" else (b["tbl"] for b in s.get("blocks", []) if "tbl" in b)
             for tb in tbls:
                 v = fn(_fix_unit(tb))
                 if v:
-                    return v, key
-    return None, None
+                    got[key] = v
+                    break
+    nat, cf = got.get("성격별"), got.get("현금흐름")
+    # 2026-12-23 원문 대조(대상·제일기획 2025): 성격별 표의 상각비가 사용권자산 상각비를 뺀 금액(대상 1,279억 vs 현금흐름 조정 1,659억, 제일기획 342억 vs 843억)
+    #   → 같은 보고서의 현금흐름 조정 합이 더 크면 그 값. 3배를 넘으면 다른 표를 읽은 것으로 보고 성격별 유지
+    if nat and cf and nat * 1.01 < cf <= nat * 3:
+        return cf, CF_ROU
+    if nat:
+        return nat, "성격별"
+    return (cf, "현금흐름") if cf else (None, None)
 
 
 def build_direct(con):
@@ -664,7 +686,11 @@ def direct_backfill(con, years=4, limit=None, budget_sec=None, workers=8, dry=Fa
     #   → 수정 전에 '성격별'로 저장된 보고서는 회사 구분 없이 한 번 다시 읽음(수정 뒤 시도 기록이 생기면 다시 안 읽음)
     old_nat = {r[0] for r in con.execute("SELECT DISTINCT rcept_no FROM da_direct WHERE how='성격별' AND at < ? AND rcept_no NOT LIKE '%:%'", (DA_FIX_AT,))}
     tried_new = {r[0] for r in con.execute("SELECT rcept_no FROM da_dtry WHERE at >= ?", (DA_FIX_AT,))}
-    redo = lambda rn, cc: (rn in tried_old and cc in audit_cos) or (rn in old_nat and rn not in tried_new)
+    # 2026-12-23: 사용권 상각비가 성격별 표에 빠지는 회사(CF_ROU가 한 번이라도 나온 회사)는 수정 전에 '성격별'로 읽은 과거 보고서를 한 번 다시 읽음 — 기간마다 기준이 섞이지 않게
+    rou_cos = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM da_direct WHERE how=?", (CF_ROU,))}
+    rou_rn = {r[0] for r in con.execute("""SELECT DISTINCT d.rcept_no FROM da_direct d LEFT JOIN da_dtry t ON t.rcept_no=d.rcept_no
+                WHERE d.how='성격별' AND d.at < ? AND d.rcept_no NOT LIKE '%:%' AND (t.at IS NULL OR t.at < ?)""", (DA_FIX2_AT, DA_FIX2_AT))}
+    redo = lambda rn, cc: (rn in tried_old and cc in audit_cos) or (rn in old_nat and rn not in tried_new) or (cc in rou_cos and rn in rou_rn)
     todo, seen = [], set()
     body = {}                                              # (cc,y,rc) → 모든 구분이 현금흐름표 본문 값인지(본문은 1,700여 행 대조에서 오류 약 1% → DART 호출 아끼려 제외)
     for cc, y, rc, src in con.execute("SELECT corp_code, bsns_year, reprt_code, da_src FROM fin_kpi WHERE bsns_year >= ?", (y0,)):
@@ -679,7 +705,7 @@ def direct_backfill(con, years=4, limit=None, budget_sec=None, workers=8, dry=Fa
             continue
         seen.add(rn); todo.append((cc, y, rc, rn))
     pri = {"11011": 0, "11012": 1, "11014": 2, "11013": 3}
-    todo.sort(key=lambda t: (-int(t[1]) if t[2] in ("11011", "11012") else -int(t[1]) + 1.5, pri.get(t[2], 9)))   # 연간·반기는 그 해 순서대로, 분기는 한 해 늦게
+    todo.sort(key=lambda t: (t[0] not in rou_cos, -int(t[1]) if t[2] in ("11011", "11012") else -int(t[1]) + 1.5, pri.get(t[2], 9)))   # 연간·반기는 그 해 순서대로, 분기는 한 해 늦게
     import collections as _co
     cnt = _co.Counter((t[1], t[2]) for t in todo)
     print(f"[da-dback] 대상 보고서 {len(todo)}건(최근 {years}개 사업연도, 주석 직접값 없는 것) · 기간별 " + " ".join(f"{y}/{rc}:{n}" for (y, rc), n in sorted(cnt.items(), reverse=True)), flush=True)
@@ -838,6 +864,8 @@ def run(corp_codes=None, limit=None, con=None, workers=4):
 _RPT_ANN = r"(사업보고서|(연결)?감사보고서)\s*\({y}\.\d{{2}}\)"
 _RPT_INT = {"11012": "06", "11013": "03", "11014": "09"}
 DIAG = {}
+CF_ROU = "현금흐름(사용권포함)"
+DA_FIX2_AT = "2026-12-23 21:00"                            # 소계 이중합산·사용권 누락 수정(UTC) — 12/24 00:10 야간 수집은 수정 전 코드라 그 뒤 시각
 DA_FIX_AT = "2026-12-21 06:00"                             # 상각비 파서 수정(판관비 표 제외·연결감사보고서 주석 구분) 시각(UTC) — 그 전 시도 기록은 감사보고서에 한해 무효
 _rn_nm = {}                                                # 접수번호 → 보고서명(DART 목록으로 찾은 경우) — 구분 판정용(2026-12-21)
 SCAN = {}                                                  # (cc,y,rc,접수번호) → 원문 직접 탐색 상각비(절 구분 실패 대비)
@@ -1177,6 +1205,23 @@ def fix_1235(con, force=False):
     con.execute("INSERT OR REPLACE INTO da_fix_done VALUES ('1235', datetime('now'), ?)", (note,))
     con.commit()
     return len(keys) + len(low)
+
+
+def fix_1224(con, force=False):
+    """2026-12-23 상각비 정합성 점검(한 분기만 4배 이상·1/4 이하 244건) 원인 정리 — 1회, DART 0:
+    보관된 주석(최신·연간)을 고친 파서로 다시 계산(소계 이중합산 제거, 사용권 상각비 포함)하고 바뀐 기간의 KPI를 다시 계산"""
+    con.execute("CREATE TABLE IF NOT EXISTS da_fix_done (k TEXT PRIMARY KEY, at TEXT)")
+    if not force and con.execute("SELECT 1 FROM da_fix_done WHERE k='1224'").fetchone():
+        print("[da_fix1224] 이미 실행됨 — 건너뜀", flush=True)
+        return 0
+    chg = build_direct(con)
+    from financials import rebuild_kpi_all
+    print("[da_fix1224] KPI 전체 재계산:", rebuild_kpi_all(con), "건", flush=True)   # 상식 점검 규칙도 바뀌어 전 기간 재계산 필요
+    for k, b, a in chg[:40]:
+        print(f"[da_fix1224]   {'/'.join(k)}: {(b[0] or 0)/1e8:.1f}({b[1]}) → {(a[0] or 0)/1e8:.1f}({a[1]})", flush=True)
+    con.execute("INSERT OR REPLACE INTO da_fix_done VALUES ('1224', datetime('now'))")
+    con.commit()
+    return len(chg)
 
 
 def fix_1222(con, force=False):
