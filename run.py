@@ -122,7 +122,7 @@ def record_usage(con, job):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("job", choices=["init", "fin", "kpi", "biz", "mezz", "price", "rating", "news", "kind", "hk", "analyze", "summarize", "profile", "site", "all", "delta", "daily", "catchup", "unlisted", "quarters", "subst", "fin_fast", "rating_fix", "da", "chain", "fin_ofs", "fin_yoy", "notes_struct", "newlist", "notes", "invest", "da_notes", "rawdump", "unlisted_add", "audit_fs", "coverage", "review", "rating_valid", "interim_doc", "filer_scan", "fin_ai", "audit_scan", "da_backfill", "da_ai", "da_fix1235", "da_fix1222", "periodic_new", "verify", "short_fy", "review_points", "newlist_fill", "ifsr", "dividend"])
+    ap.add_argument("job", choices=["init", "fin", "kpi", "biz", "mezz", "price", "rating", "news", "kind", "hk", "analyze", "summarize", "profile", "site", "all", "delta", "daily", "catchup", "unlisted", "quarters", "subst", "fin_fast", "rating_fix", "da", "chain", "fin_ofs", "fin_yoy", "notes_struct", "newlist", "notes", "invest", "da_notes", "rawdump", "unlisted_add", "audit_fs", "coverage", "review", "rating_valid", "interim_doc", "filer_scan", "fin_ai", "audit_scan", "da_backfill", "da_ai", "da_fix1235", "da_fix1222", "da_fix1224", "periodic_new", "verify", "short_fy", "review_points", "newlist_fill", "ifsr", "dividend"])
     ap.add_argument("--limit", type=int)
     ap.add_argument("--min-equity", type=float, help="unlisted_add 감사보고서: 자본총계 하한(억원) — 2026-11-18 사용자 '3천억 이상부터 asap'")
     ap.add_argument("--year", type=int, default=__import__("datetime").date.today().year)
@@ -634,6 +634,7 @@ def main():
                  ("audit_add", lambda: _audit_add_guarded()),   # 2026-11-13: 새 정기보고서 처리(periodic)보다 뒤, 과거 보강(da_backfill)보다 앞 — 한도를 백필이 다 쓰기 전에. 2026-11-23: 일일 핵심 단계 뒤로
                  ("da_fix1235", lambda: __import__("notes_v2").fix_1235(con)),   # 2026-12-21 사용자 '1235 먼저': 상각비 오독(판관비 표·연결감사보고서 주석 구분·양쪽 복사) 기존 저장분 정리 — 1회, DART 0. 지운 칸은 바로 뒤 da_backfill·da_direct가 다시 채움
                  ("da_fix1222", lambda: __import__("notes_v2").fix_1222(con)),   # 2026-12-22 사용자 '문제 계속 찾아': 연결감사보고서 주석값이 별도 칸에 든 기존 행 → 연결로 이동(1회, DART 0)
+                 ("da_fix1224", lambda: __import__("notes_v2").fix_1224(con)),   # 2026-12-23 상각비 소계 이중합산·사용권 누락 정리(1회, DART 0)
                  ("da_backfill", lambda: __import__("notes_v2").backfill(con, limit=4500, budget_sec=_budget(90 * 60))),   # 2026-10-29 사용자 지시 "EBITDA가 급선무": 지난 연도·분기 상각비 공백 보강을 야간 수집의 맨 앞에(한도 약 9,000콜) — 공백이 다 찰 때까지 다른 보강 단계보다 우선
                  ("da_direct", lambda: __import__("notes_v2").direct_backfill(con, years=4, limit=2000, budget_sec=_budget(50 * 60))),   # 2026-11-04 사용자 '알아서': 과거 보고서 주석의 성격별/현금흐름 조정 표로 상각비 보정(XBRL 일부 항목 누락·분기 3개월 열 오독) — 하루 2,000건씩, 약 2주
                  ("da_ai", lambda: __import__("da_ai").run(con, limit=1500)),   # 규칙으로 못 집은 상각비를 Haiku로(하루 1,500건·예산 40달러, 2026-10-30 사용자 "예산 올려줄게")
@@ -686,6 +687,8 @@ def main():
         import notes_v2
         notes_v2.run(set(ccs) if a.codes else None, limit=a.limit, con=con)
         print("KPI 재계산:", __import__("financials").rebuild_kpi_all(con), "건", flush=True)
+    if a.job == "da_fix1224":                 # 2026-12-24 상각비 소계 이중합산·전기열·사용권 누락 정리 + KPI 전체 재계산(1회, DART 0) — --force로 다시
+        __import__("notes_v2").fix_1224(con, force=a.force)
     if a.job == "da_fix1222":                 # 2026-12-22 연결 보고서 상각비가 별도 칸에 든 기존 행 정리(1회, DART 0) — --force로 다시
         __import__("notes_v2").fix_1222(con, force=a.force)
     if a.job == "da_fix1235":                 # 2026-12-21 상각비 오독 기존 저장분 정리(1회, DART 0) — --force로 다시
@@ -706,8 +709,12 @@ def main():
                                             markets=(set(a.market) if "--market" in sys.argv else None))   # --type 등급: 등급 보유사만 · --market을 명시했을 때만 시장 필터(기본값은 비상장 포함 전체)
     if a.job == "da_backfill":                # 2026-10-29: 지난 연도·지난 분기 상각비 보강(EBITDA 공백) — 빈 행의 보고서 원문 1콜씩, DART만
         import notes_v2
+        _fx = False
+        if not a.codes:                       # 2026-12-24: 정합성 정리가 아직 안 돌았으면 먼저(1회, 약 25분) — 그만큼 보강 시간을 줄임
+            _fx = not con.execute("SELECT name FROM sqlite_master WHERE name='da_fix_done'").fetchone() or not con.execute("SELECT 1 FROM da_fix_done WHERE k='1224'").fetchone()
+            notes_v2.fix_1224(con)
         notes_v2.backfill(con, limit=a.limit, codes=set(ccs) if a.codes else None,
-                          budget_sec=None if a.codes else 150 * 60)   # 2026-12-23: 매일 10:20 정기 실행 — 워크플로 240분 제한·다른 정기 작업과 겹치지 않게 150분
+                          budget_sec=None if a.codes else (115 if _fx else 150) * 60)   # 2026-12-23: 매일 10:20 정기 실행 — 워크플로 240분 제한·다른 정기 작업과 겹치지 않게 150분
     if a.job == "rawdump" and a.type == "정기반영":   # 2026-12-02 DB캐피탈 3분기 미반영 진단: 회사별 정기보고서 반영 큐 상태와 fin_raw 보유 기간
         for cc, sc in pairs:
             nm = con.execute("SELECT corp_name FROM company WHERE corp_code=?", (cc,)).fetchone()
