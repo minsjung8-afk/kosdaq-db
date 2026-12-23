@@ -888,12 +888,32 @@ def backfill(con=None, limit=None, years=4, workers=4, codes=None, budget_sec=No
     own = {}                                               # (cc,y,rc) → {fs: 접수번호}
     for cc, y, rc, fs, rn in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div, rcept_no FROM fin_kpi WHERE bsns_year >= ?", (y0,)):
         own.setdefault((cc, y, rc), {})[fs] = rn
+    # 2026-12-23 사용자 '빈칸 보강 집중': 한 구분만 채워지면(ok=1) 그 기간이 매일 밤 다시 대상이 되어 같은 문서를 또 받고(DART 낭비)
+    #   빈 구분은 그 문서에 없어서(연결감사보고서에 별도 주석 없음) 끝내 안 채워짐 — 12/23 하루 '확보 3,267건'에도 최근 4분기 빈칸은 1,170→1,042
+    #   → (기간·구분·문서) 단위로 30일 안에 읽은 조합은 건너뛰고, 그 문서에 해당 구분이 없었으면 구분에 맞는 문서를 DART 목록에서 다시 찾음
+    con.execute("CREATE TABLE IF NOT EXISTS da_try_fs (corp_code TEXT, bsns_year TEXT, reprt_code TEXT, fs_div TEXT, rcept_no TEXT, res TEXT, at TEXT, PRIMARY KEY (corp_code, bsns_year, reprt_code, fs_div, rcept_no))")
+    if not con.execute("SELECT 1 FROM da_try_fs LIMIT 1").fetchone():
+        # 첫 실행: 지금까지 읽은 결과로 채워 둠 — ① 주석값은 있는데 KPI가 상식 점검으로 버린 구분: 같은 문서 재독 불필요('read')
+        #   ② 같은 문서에서 다른 구분만 나온 빈 구분: 그 문서엔 이 구분 주석이 없음('nofs' → 다음에 구분에 맞는 문서를 찾음)
+        con.execute("""INSERT OR IGNORE INTO da_try_fs SELECT k.corp_code, k.bsns_year, k.reprt_code, k.fs_div, n.rcept_no, 'read', datetime('now')
+                       FROM fin_kpi k JOIN da_notes n ON n.corp_code=k.corp_code AND n.bsns_year=k.bsns_year AND n.reprt_code=k.reprt_code AND n.fs_div=k.fs_div
+                       WHERE k.da IS NULL AND n.src='backfill' AND n.fetched_at >= datetime('now','-30 day')""")
+        con.execute("""INSERT OR IGNORE INTO da_try_fs SELECT k.corp_code, k.bsns_year, k.reprt_code, k.fs_div, n.rcept_no, 'nofs', datetime('now')
+                       FROM fin_kpi k JOIN da_notes n ON n.corp_code=k.corp_code AND n.bsns_year=k.bsns_year AND n.reprt_code=k.reprt_code AND n.fs_div<>k.fs_div
+                       WHERE k.da IS NULL AND n.src='backfill' AND n.fetched_at >= datetime('now','-30 day')
+                         AND NOT EXISTS (SELECT 1 FROM da_notes m WHERE m.corp_code=k.corp_code AND m.bsns_year=k.bsns_year AND m.reprt_code=k.reprt_code AND m.fs_div=k.fs_div)""")
+        con.commit()
+    tfs = {}
+    for r in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div, rcept_no, res FROM da_try_fs WHERE at >= datetime('now','-30 day')"):
+        tfs[(r[0], r[1], r[2], r[3], r[4])] = r[5]
+    listed = {r[0] for r in con.execute("SELECT corp_code FROM company WHERE market IN ('KOSPI','KOSDAQ','KONEX')")}
     need = {}
     for cc, y, rc, fs, rn in rows:
         if ((cc, y, rc) in tried and not codes) or (codes and cc not in codes):
             continue
         need.setdefault((cc, y, rc), set()).add(fs)
     todo = []                                              # (cc, y, rc, rcept, {fs들}) — 같은 문서는 한 번만
+    skipped = 0
     for (cc, y, rc), fss in need.items():
         by = {}
         for fs in fss:
@@ -901,14 +921,19 @@ def backfill(con=None, limit=None, years=4, workers=4, codes=None, budget_sec=No
             if not rn or ":" in rn:
                 alt = [v for k, v in own.get((cc, y, rc), {}).items() if v and ":" not in v]
                 rn = alt[0] if alt else None
-            by.setdefault(rn, set()).add(fs)
-        for rn, s in by.items():
-            todo.append((cc, y, rc, rn, s))
+            if rn and tfs.get((cc, y, rc, fs, rn)) == "nofs":
+                rn = None                                  # 빌린 문서에 이 구분 주석이 없었음 → 구분에 맞는 문서를 새로 찾음
+            if not codes and tfs.get((cc, y, rc, fs, rn or "")) in ("read", "nofs"):
+                skipped += 1                               # 같은 문서를 30일 안에 이미 읽음 — 다시 받아도 같은 결과
+                continue
+            by.setdefault((rn, None if rn else fs), set()).add(fs)
+        for (rn, _), s_ in by.items():
+            todo.append((cc, y, rc, rn, s_))
     _y1 = __import__("datetime").date.today().year - 1   # 2026-12-22 사용자: 최근 분기 EBITDA·LTM 빈칸이 많음 → 작년·올해 분기(LTM에 쓰는 기간)를 오래된 연간보다 먼저
-    todo.sort(key=lambda t: (int(t[1]) < _y1, t[2] not in ("11011", "11012"), -int(t[1]), t[2]))   # 사이트에 보이는 연간·반기 먼저(분기는 뒤), 최근 연도부터(2026-10-29 23:50: 2022부터 채우니 화면에 안 보이는 연도에 한도를 먼저 씀 → 2026 반기·2025·2024 순)
+    todo.sort(key=lambda t: (t[0] not in listed, int(t[1]) < _y1, t[2] not in ("11011", "11012"), -int(t[1]), t[2]))   # 사이트에 보이는 연간·반기 먼저(분기는 뒤), 최근 연도부터(2026-10-29 23:50: 2022부터 채우니 화면에 안 보이는 연도에 한도를 먼저 씀 → 2026 반기·2025·2024 순)
     if limit:
         todo = todo[:limit]
-    print(f"[da_backfill] 상각비 빈 행 {len(rows)}건 → 보고서 {len(todo)}건(최근 {years}개 사업연도, 30일 내 실패분 제외) · 병렬 {workers}", flush=True)
+    print(f"[da_backfill] 상각비 빈 행 {len(rows)}건 → 보고서 {len(todo)}건(최근 {years}개 사업연도, 30일 내 실패분·같은 문서 재독 {skipped}건 제외, 상장사 먼저) · 병렬 {workers}", flush=True)
 
     def work(t):
         cc, y, rc, rn, fss = t
@@ -920,6 +945,8 @@ def backfill(con=None, limit=None, years=4, workers=4, codes=None, budget_sec=No
             if not hit:
                 return t, "", None
             rn, nm = hit
+            if all(tfs.get((cc, y, rc, f, rn)) == "nofs" for f in fss):
+                return t, "", None                         # 다시 찾아도 같은(이 구분 주석이 없는) 문서 — 받지 않음
             _rn_nm[rn] = nm
         xml = fetch_document_xml(rn)
         secs = extract_notes_v2(xml)
@@ -931,6 +958,7 @@ def backfill(con=None, limit=None, years=4, workers=4, codes=None, budget_sec=No
         return t, rn, secs
 
     got = i = 0
+    got_kpi = [0]
     stat = {}                                              # (y, rc) → {ok, 절없음, 절있음_상각없음, 보고서없음, 오류}
     # 2026-10-30: 20건씩 묶어 가장 느린 1건을 기다리던 구조(대형사 사업보고서 1건 20~30초 → 분당 14건) → 끝나는 순서대로 처리하고 빈자리를 채움, 병렬 8
     from concurrent.futures import wait, FIRST_COMPLETED
@@ -984,8 +1012,14 @@ def backfill(con=None, limit=None, years=4, workers=4, codes=None, budget_sec=No
                             con.execute("INSERT OR REPLACE INTO da_notes VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                                         (cc, y, rc, fs, r["dep"], r["amort"], r["rou"], r["da"], rn, "backfill", now()))
                             ok = 1
+                    for fs in sorted(fss):
+                        _res = "nofs" if (not tagged and mine and fs not in mine) else "read"
+                        con.execute("INSERT OR REPLACE INTO da_try_fs VALUES (?,?,?,?,?,?,datetime('now'))", (cc, y, rc, fs, rn or "", _res))
                     if ok:
                         build_kpi(con, cc, y, rc)
+                        _new = con.execute(f"SELECT COUNT(*) FROM fin_kpi WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND da IS NOT NULL AND fs_div IN ({','.join('?' * len(fss))})",
+                                           (cc, y, rc, *sorted(fss))).fetchone()[0]
+                        got_kpi[0] += _new                  # 실제로 KPI 빈칸이 채워진 구분 수(종전 '확보'는 주석에서 값을 찾은 문서 수 — 상식 점검에 걸려도 셈)
                         got += 1
                         if codes:                                   # 진단: 주석에서 찾았는데 KPI에 안 들어간 경우(2026-10-30 소노인터내셔널) — build_kpi 판정 근거 출력
                             for fs in sorted(fss):
@@ -1005,7 +1039,7 @@ def backfill(con=None, limit=None, years=4, workers=4, codes=None, budget_sec=No
                 XML.pop((cc, y, rc, rn), None); SCAN.pop((cc, y, rc, rn), None)
             con.commit()
             if i % 200 < len(res):
-                print(f"[da_backfill] {i}/{len(todo)} · 상각비 확보 {got} · DART {common.CALLS}콜", flush=True)
+                print(f"[da_backfill] {i}/{len(todo)} · 상각비 확보 {got}(KPI 채움 {got_kpi[0]}) · DART {common.CALLS}콜", flush=True)
             if common.QUOTA_HIT:
                 print(f"[da_backfill] DART 한도 도달 — {i}/{len(todo)}에서 중단(다음 실행에서 이어감)", flush=True)
                 stop = True
@@ -1014,7 +1048,7 @@ def backfill(con=None, limit=None, years=4, workers=4, codes=None, budget_sec=No
                 stop = True
         for f in pending:                                  # 중단 시 아직 안 끝난 다운로드는 결과만 버림(저장 안 함 → 다음 실행에서 다시)
             f.cancel()
-    print(f"[da_backfill] 완료 {i}/{len(todo)} · 상각비 확보 {got}", flush=True)
+    print(f"[da_backfill] 완료 {i}/{len(todo)} · 상각비 확보 {got} · KPI 빈칸 채움 {got_kpi[0]}", flush=True)
     for k in sorted(stat):                                 # 기간별 성공·실패 원인(2026-10-29: 400~1000번째 600건 중 1건 성공 — 원인 추적용)
         print(f"[da_backfill]   {k[0]}/{k[1]}: " + " · ".join(f"{a} {b}" for a, b in stat[k].items() if b and a != "_ex"), flush=True)
         for ex_ in stat[k].get("_ex", []):
