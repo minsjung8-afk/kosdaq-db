@@ -87,6 +87,18 @@ def _shareholders(con, cc):
     return {"year": year, "top": merged[:5], "n": len(body), "total": total}
 
 
+def _fs_memo():
+    """재무 비교 시 꼭 알아야 할 사항(합병으로 기준 회사가 바뀐 경우 등) — fs_memo.json, DART 원문에서 확인한 것만"""
+    global _FS_MEMO
+    if _FS_MEMO is None:
+        f = Path(__file__).resolve().parent / "fs_memo.json"
+        _FS_MEMO = json.loads(f.read_text(encoding="utf-8"))["items"] if f.exists() else {}
+    return _FS_MEMO
+
+
+_FS_MEMO = None
+
+
 def _fs_break(con, cc):
     """감사보고서 연도 연쇄 검증 경고(올해 보고서의 전기 ≠ 전년 보고서의 당기, 합병·분할 등 법인 연속성 단절) → {fs: 단절 직전 연도}.
     예: 삼표산업 2023년 (주)삼표와 합병 — 2023년 보고서의 전기(2022)는 (주)삼표 수치, 2022년 보고서는 舊 삼표산업 → {'OFS': '2022'} (2026-10-26)"""
@@ -169,8 +181,14 @@ def _quarters(con, cc):
                     qs.append({"label": qlabel(y, qn), "rev": None, "op": None, "ebitda": None, "cogs": None, "nd": None, "_y": y, "_q": qn})
                     continue
                 # 2026-11-02: 누적이 줄어든 구간(3Q누적 < 반기 등)에서 한쪽이 '다음 해 보고서 전기 열'(':전기')·접수번호 없음이면 기준이 달라 차감값이 틀림 → 그 분기는 비움
-                mixed = bool(prevc and qn != "1" and r["revenue"] and prevc["revenue"] and r["revenue"] < prevc["revenue"] * 0.98
-                             and any((not (x["rcept_no"] or "")) or (x["rcept_no"] or "").endswith(":전기") for x in (r, prevc)))
+                mixed = bool(prevc and qn != "1" and r["revenue"] is not None and prevc["revenue"] and r["revenue"] < prevc["revenue"] * 0.98
+                             and (r["revenue"] < prevc["revenue"] * 0.95 or any((not (x["rcept_no"] or "")) or (x["rcept_no"] or "").endswith(":전기") for x in (r, prevc))))
+                # 2026-12-24 쌍용씨앤이 별도 25.4Q 매출 -7,101억: 역합병 등으로 기준 회사가 바뀌면 누적 매출이 5% 넘게 줄어 음수 분기가 나옴 → 접수번호와 무관하게 비움(위 조건)
+                # 같은 회사 25.1Q: 다음 해 보고서의 전기 열(합병 전 지주회사, 매출 0)로 채워진 1분기는 뒤 분기와 다른 회사 숫자 → 없는 것으로 봄
+                if qn == "1" and (r["rcept_no"] or "").endswith(":전기") and not r["revenue"] and cum["2"] and (cum["2"]["revenue"] or 0) > 1e9:
+                    qs.append({"label": qlabel(y, qn), "rev": None, "op": None, "ebitda": None, "cogs": None, "nd": None, "_y": y, "_q": qn})
+                    prevc = None
+                    continue
                 def diff(k):
                     if r[k] is None or mixed:
                         return None
@@ -419,6 +437,7 @@ def company_detail(con, c):
         "kpi": kpi,
         "annual5": ann5,
         "fs_break": _fs_break(con, cc),
+        "fs_memo": _fs_memo().get(c.get("stock_code")),
         "quarters": _quarters(con, cc),
         "major_reports": q(con, "SELECT rcept_no, rcept_dt, repror, report_resn, stkrt, stkrt_irds, ctr_stkqy, ctr_stkrt FROM major_report WHERE corp_code=? ORDER BY rcept_dt DESC LIMIT 12", cc),
         "price_summary": ps[0] if ps else None,
