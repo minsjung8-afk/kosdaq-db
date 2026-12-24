@@ -194,6 +194,12 @@ def process(con=None, limit=None, days=None, light=False, workers=4):
                 print(f"[periodic] {min(b + workers * 5, len(pend))}/{len(pend)} · 반영 {n_ok}", flush=True)
     print(f"[periodic] 재무 반영 {n_ok}건 · 재무 API 미게시(다음 실행 재시도) {n_wait}건 · DART {common.CALLS - c0}콜", flush=True)
     n_ok += _from_docs(con, today)
+    if not common.QUOTA_HIT:
+        try:
+            import interim_doc
+            interim_doc.heal(con)
+        except Exception as e:  # noqa
+            print(f"[periodic] 원문 분기 재점검 실패: {e}", flush=True)
     if light:
         return n_ok
     todo = [r[0] for r in con.execute("SELECT DISTINCT corp_code FROM periodic_new WHERE status='반영' AND notes_at IS NULL")]

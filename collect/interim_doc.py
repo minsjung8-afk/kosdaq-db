@@ -50,8 +50,10 @@ def _cum_spans(rows):
             pos = [i + off for i, (t, first) in enumerate(phys) if first and "누적" in t.replace(" ", "")]
             if not pos or off < 0:
                 return None
-            cur = (pos[0], pos[0] + 1)
-            prev = (pos[1], pos[1] + 1) if len(pos) > 1 else None
+            # 2026-12-24 미래엔·메가젠임플란트·DB캐피탈 등: '누적'이 세부·합계 두 칸(colspan 2)인 표에서 앞 칸(세부)만 읽어 매출·영업이익이 통째로 빠짐 → 머리글 폭만큼 읽음
+            wid = lambda i: next((k for k in range(i - off + 1, len(phys)) if phys[k][1]), len(phys)) + off
+            cur = (pos[0], wid(pos[0]))
+            prev = (pos[1], wid(pos[1])) if len(pos) > 1 else None
             return cur, prev, hi
     return None
 
@@ -168,7 +170,34 @@ def load_docs(con, items):
     return out
 
 
-def run(corp_codes=None, con=None, dry=False):
+def heal(con, limit=60):
+    """원문으로 적재한 비상장 분기·반기 중 손익이 빠진 것(재무상태표만 있음)과, 새 분기는 있는데 그 앞 분기가 빈 회사를 다시 읽음. 회사당 1회(2026-12-24)."""
+    con.execute("CREATE TABLE IF NOT EXISTS interim_heal (corp_code TEXT PRIMARY KEY, at TEXT)")
+    need = {r for r in quarters.needed_reports() if r[1] != "11011"}
+    redo = {(r[0], r[1], r[2]) for r in con.execute("""SELECT DISTINCT k.corp_code, k.bsns_year, k.reprt_code FROM fin_kpi k JOIN company c USING(corp_code)
+             WHERE c.market='UNLISTED' AND k.reprt_code<>'11011' AND k.revenue IS NULL AND k.total_assets IS NOT NULL
+               AND EXISTS (SELECT 1 FROM fin_raw r WHERE r.corp_code=k.corp_code AND r.bsns_year=k.bsns_year AND r.reprt_code=k.reprt_code AND r.account_id='-표준계정코드 미사용-')""")
+            if (r[1], r[2]) in need}
+    gap = {r[0] for r in con.execute("SELECT DISTINCT p.corp_code FROM periodic_new p JOIN company c USING(corp_code) WHERE c.market='UNLISTED' AND p.doc_at IS NOT NULL")}
+    done = {r[0] for r in con.execute("SELECT corp_code FROM interim_heal")}
+    ccs = sorted(({r[0] for r in redo} | gap) - done)[:limit]
+    if not ccs:
+        return 0
+    print(f"[interim_doc] 손익 빠진 보고서 {len(redo)}건·앞 분기 빈 회사 점검 → {len(ccs)}사 다시 읽음", flush=True)
+    import common
+    for cc in ccs:
+        if common.QUOTA_HIT:
+            break
+        run([cc], con=con, redo=redo)
+        if not common.QUOTA_HIT:
+            con.execute("INSERT OR REPLACE INTO interim_heal VALUES (?,?)", (cc, now())); con.commit()
+    left = con.execute("""SELECT COUNT(*) FROM fin_kpi k JOIN company c USING(corp_code) WHERE c.market='UNLISTED' AND k.reprt_code<>'11011' AND k.revenue IS NULL AND k.total_assets IS NOT NULL""").fetchone()[0]
+    print(f"[interim_doc] 재점검 끝 · 비상장 분기 중 매출 빈칸 {left}건 남음", flush=True)
+    return len(ccs)
+
+
+def run(corp_codes=None, con=None, dry=False, redo=()):
+    """redo={(corp_code, 연도, 보고서코드)}: 이미 적재돼 있어도 다시 읽음"""
     con = con or connect()
     quarters._ensure(con)
     reports = quarters.needed_reports()                      # 최신 분기부터 13개(연간 포함)
@@ -180,7 +209,7 @@ def run(corp_codes=None, con=None, dry=False):
         got = []
         for y, rc in interim:
             have = con.execute("SELECT 1 FROM fin_raw WHERE corp_code=? AND bsns_year=? AND reprt_code=? LIMIT 1", (cc, y, rc)).fetchone()
-            if have and not dry:
+            if have and not dry and (cc, y, rc) not in redo:
                 continue
             try:
                 rcept = find_periodic(cc, y, rc)
