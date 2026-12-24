@@ -145,6 +145,13 @@ _r = con.execute("SELECT revenue, op_income, equity FROM fin_kpi WHERE corp_code
 assert _r and tuple(_r) == (113312814003, 4328456776, 77334099057), (tuple(_r) if _r else None)
 assert [tuple(x) for x in con.execute("SELECT reprt_code, status FROM periodic_new WHERE corp_code='80000001' ORDER BY 1")] == [("11012", "대기"), ("11014", "반영")]
 assert _pn._from_docs(con, _date.today()) == 0
+_h2 = '<TABLE><TR><TD ROWSPAN="2">과 목</TD><TD COLSPAN="4">제79(당)기 3분기</TD><TD COLSPAN="4">제78(전)기 3분기</TD></TR><TR>' + '<TD COLSPAN="2">3 개 월</TD><TD COLSPAN="2">누 적</TD>' * 2 + '</TR>' + "".join(
+    "<TR>" + "".join(f"<TD>{x}</TD>" for x in r) + "</TR>" for r in [
+        ("Ⅰ. 매출액", "", "48,548,253,247", "", "173,664,121,127", "", "33,932,325,140", "", "146,923,571,750"),
+        ("1. 제품매출", "47,111,324,104", "", "167,605,505,909", "", "32,729,242,037", "", "142,509,780,208", ""),
+        ("가", "1", "", "2", "", "3", "", "4", ""), ("나", "1", "", "2", "", "3", "", "4", ""), ("다", "1", "", "2", "", "3", "", "4", "")]) + "</TABLE>"
+_p2 = _id._parse_table_interim(_h2, 1)
+assert _p2[0] == ("매출액", 173664121127, 146923571750) and _p2[1][1:] == (167605505909, 142509780208), _p2[:2]
 print("[OK] 재무 API가 빈 분기보고서 원문 적재")
 
 common.DB_PATH.unlink()
