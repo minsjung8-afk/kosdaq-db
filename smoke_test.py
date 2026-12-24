@@ -127,4 +127,24 @@ assert _c2.execute("SELECT da FROM main.fin_kpi WHERE corp_code='70000000' AND f
 _dg.accept(con); assert _dg.check(con) == 0
 print("[OK] 상각비 정답 시험·배포 전 비교")
 
+# 9) 재무 API가 빈 비상장 분기보고서 → 원문 적재(2026-12-24 대주코레스 2026.09)
+import periodic_new as _pn, interim_doc as _id, financials as _fi  # noqa
+from datetime import date as _date, timedelta as _td  # noqa
+_ago = (_date.today() - _td(days=20)).strftime("%Y%m%d")
+con.execute("INSERT INTO company (corp_code, stock_code, corp_name, market, acc_mt) VALUES ('80000001','U80000001','원문적재','UNLISTED','12')")
+_pn._ensure(con)
+for _rn, _dt in (("20261116000803", _ago), ("20261116000899", _date.today().strftime("%Y%m%d"))):      # 뒤쪽은 접수 당일 → 아직 원문을 읽지 않음
+    con.execute("INSERT INTO periodic_new (corp_code, rcept_no, rcept_dt, report_nm, bsns_year, reprt_code, status) VALUES ('80000001',?,?,'분기보고서 (2026.09)','2026',?,'대기')", (_rn, _dt, "11014" if _dt == _ago else "11012"))
+_row = lambda n, c, p: (n, c, p)
+_st = {"OFS": {"BS": {"rows": [("자산총계", 224517375360, 220766122970), ("부채총계", 147183276303, 144469007454), ("자본총계", 77334099057, 76297115516)]},
+               "IS": {"rows": [("매출액", 113312814003, 109530523538), ("영업이익", 4328456776, -2779522657), ("당기순이익", 1036983541, -5777035235)]}}}
+_id.fetch_document_xml = lambda rn: rn
+_id.parse = lambda x: {k2: dict(v2) for k2, v2 in _st.items()}
+assert _pn._from_docs(con, _date.today()) == 1
+_r = con.execute("SELECT revenue, op_income, equity FROM fin_kpi WHERE corp_code='80000001' AND bsns_year='2026' AND reprt_code='11014' AND fs_div='OFS'").fetchone()
+assert _r and tuple(_r) == (113312814003, 4328456776, 77334099057), (tuple(_r) if _r else None)
+assert [tuple(x) for x in con.execute("SELECT reprt_code, status FROM periodic_new WHERE corp_code='80000001' ORDER BY 1")] == [("11012", "대기"), ("11014", "반영")]
+assert _pn._from_docs(con, _date.today()) == 0
+print("[OK] 재무 API가 빈 분기보고서 원문 적재")
+
 common.DB_PATH.unlink()
