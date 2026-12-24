@@ -118,6 +118,56 @@ def targets(con, corp_codes=None):
     return ccs
 
 
+def _load_one(con, cc, y, rc, rcept, names, dry):
+    """보고서 1건 본문 → fin_raw. 반환 적재한 구분 목록([] = 검증 탈락), None = 원문을 받지 못함"""
+    got = []
+    try:
+        stm = parse(fetch_document_xml(rcept))
+    except Exception as e:  # noqa
+        log(con, cc, "interim_doc", "fail", f"{y} {rc} {rcept}: {e}"); return None
+    for fs, st in stm.items():
+        st.pop("_diag", None)
+        warn = audit_fs.validate(st) if st else ["재무제표 표 없음"]
+        rv = _rev(st)
+        # 같은 해 앞 분기 누적 매출보다 작으면 3개월치를 읽은 것(누적 열 오인)
+        prior = [k for k, o in RC_ORDER.items() if o < RC_ORDER[rc] and k != "11011"]
+        if rv is not None and prior:
+            pr = con.execute(f"""SELECT MAX(revenue) FROM fin_kpi WHERE corp_code=? AND bsns_year=? AND fs_div=? AND reprt_code IN ({','.join('?' * len(prior))})""",
+                             (cc, y, fs, *prior)).fetchone()
+            if pr and pr[0] and rv < pr[0] * 0.98:
+                warn.append(f"누적 매출 {rv:,.0f} < 앞 분기 누적 {pr[0]:,.0f} — 3개월치 오인 의심")
+        tag = f"  [{names.get(cc, cc)} {fs}] {y} {rc} {rcept} 매출 {rv:,.0f}" if rv is not None else f"  [{names.get(cc, cc)} {fs}] {y} {rc} {rcept} 매출 없음"
+        print(tag + (f" · 경고: {'; '.join(warn)}" if warn else ""), flush=True)
+        if dry:
+            for sj in ("BS", "IS", "CIS", "CF"):
+                for nm, c, p in (st.get(sj) or {}).get("rows", [])[:3]:
+                    print(f"     {sj} {nm} | {c} | {p}", flush=True)
+            continue
+        if "BS" not in st or any("오인" in w or "자산" in w for w in warn):
+            log(con, cc, "interim_doc_warn", "warn", f"{y} {rc} {fs} {rcept}: " + "; ".join(warn)); continue
+        n, f = financials.store_raw(con, cc, y, rc, fs, audit_fs.to_api_rows(st, rcept), prev=True)
+        financials.build_kpi(con, cc, y, rc)
+        if f:
+            financials.build_kpi(con, cc, str(int(y) - 1), rc)
+        con.execute("INSERT OR REPLACE INTO quarters_done VALUES (?,?,?,?,?,?)", (cc, y, rc, fs, "ok", now()))
+        got.append(f"{y}.{RC_MONTH[rc]}{fs[0]}")
+    return got
+
+
+def load_docs(con, items):
+    """접수번호를 이미 아는 분기·반기보고서를 본문에서 바로 적재(periodic_new 대기 건용, 문서 1콜/건). items=[(corp_code, 연도, 보고서코드, 접수번호)]
+    반환 {(corp_code, 연도, 보고서코드): True(적재) | False(읽었으나 검증 탈락) | None(통신 실패 → 다음 실행)}
+    2026-12-24 사용자(대주코레스 2026.09): 재무 API에 숫자가 없는 비상장사는 새 분기보고서가 '대기'로만 남아 사이트가 반기에 멈춤(39사)."""
+    quarters._ensure(con)
+    names = {r[0]: r[1] for r in con.execute("SELECT corp_code, corp_name FROM company")}
+    out = {}
+    for cc, y, rc, rcept in items:
+        r = _load_one(con, cc, y, rc, rcept, names, False)
+        out[(cc, y, rc)] = None if r is None else bool(r)
+        con.commit()
+    return out
+
+
 def run(corp_codes=None, con=None, dry=False):
     con = con or connect()
     quarters._ensure(con)
@@ -138,35 +188,6 @@ def run(corp_codes=None, con=None, dry=False):
                 log(con, cc, "interim_doc", "fail", f"{y} {rc} 목록: {e}"); continue
             if not rcept:
                 continue
-            try:
-                stm = parse(fetch_document_xml(rcept))
-            except Exception as e:  # noqa
-                log(con, cc, "interim_doc", "fail", f"{y} {rc} {rcept}: {e}"); continue
-            for fs, st in stm.items():
-                st.pop("_diag", None)
-                warn = audit_fs.validate(st) if st else ["재무제표 표 없음"]
-                rv = _rev(st)
-                # 같은 해 앞 분기 누적 매출보다 작으면 3개월치를 읽은 것(누적 열 오인)
-                prior = [k for k, o in RC_ORDER.items() if o < RC_ORDER[rc] and k != "11011"]
-                if rv is not None and prior:
-                    pr = con.execute(f"""SELECT MAX(revenue) FROM fin_kpi WHERE corp_code=? AND bsns_year=? AND fs_div=? AND reprt_code IN ({','.join('?' * len(prior))})""",
-                                     (cc, y, fs, *prior)).fetchone()
-                    if pr and pr[0] and rv < pr[0] * 0.98:
-                        warn.append(f"누적 매출 {rv:,.0f} < 앞 분기 누적 {pr[0]:,.0f} — 3개월치 오인 의심")
-                tag = f"  [{names.get(cc, cc)} {fs}] {y} {rc} {rcept} 매출 {rv:,.0f}" if rv is not None else f"  [{names.get(cc, cc)} {fs}] {y} {rc} {rcept} 매출 없음"
-                print(tag + (f" · 경고: {'; '.join(warn)}" if warn else ""), flush=True)
-                if dry:
-                    for sj in ("BS", "IS", "CIS", "CF"):
-                        for nm, c, p in (st.get(sj) or {}).get("rows", [])[:3]:
-                            print(f"     {sj} {nm} | {c} | {p}", flush=True)
-                    continue
-                if "BS" not in st or any("오인" in w or "자산" in w for w in warn):
-                    log(con, cc, "interim_doc_warn", "warn", f"{y} {rc} {fs} {rcept}: " + "; ".join(warn)); continue
-                n, f = financials.store_raw(con, cc, y, rc, fs, audit_fs.to_api_rows(st, rcept), prev=True)
-                financials.build_kpi(con, cc, y, rc)
-                if f:
-                    financials.build_kpi(con, cc, str(int(y) - 1), rc)
-                con.execute("INSERT OR REPLACE INTO quarters_done VALUES (?,?,?,?,?,?)", (cc, y, rc, fs, "ok", now()))
-                got.append(f"{y}.{RC_MONTH[rc]}{fs[0]}")
+            got += _load_one(con, cc, y, rc, rcept, names, dry) or []
             con.commit()
         print(f"[interim_doc] {names.get(cc, cc)}: 적재 {', '.join(got) or '없음'}", flush=True)

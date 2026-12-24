@@ -81,6 +81,39 @@ def _fetch_both(cc, y, rc):
     return [(fs, _fetch_list(cc, y, rc, fs)) for fs in ("CFS", "OFS")]
 
 
+def _from_docs(con, today):
+    """재무 API에 숫자가 없는 새 분기·반기보고서를 원문에서 읽음(2026-12-24 사용자 '대주코레스 3Q까지 공시되어 있다').
+    접수 3일이 지나도 API가 비어 있으면 원문 1콜. 보고서당 1회만(doc_at), 통신 실패는 다음 실행에서 다시."""
+    if common.QUOTA_HIT:
+        return 0
+    try:
+        con.execute("ALTER TABLE periodic_new ADD COLUMN doc_at TEXT")
+    except Exception:  # noqa
+        pass
+    rows = con.execute("""SELECT corp_code, bsns_year, reprt_code, MAX(rcept_no) FROM periodic_new WHERE status='대기' AND reprt_code<>'11011'
+                          AND doc_at IS NULL AND rcept_dt <= ? GROUP BY corp_code, bsns_year, reprt_code""", ((today - timedelta(days=3)).strftime("%Y%m%d"),)).fetchall()
+    if not rows:
+        return 0
+    import interim_doc
+    try:
+        res = interim_doc.load_docs(con, [tuple(r) for r in rows])
+    except Exception as e:  # noqa
+        print(f"[periodic] 원문 적재 실패: {e}", flush=True)
+        return 0
+    n = 0
+    for (cc, y, rc), ok in res.items():
+        if ok is None:
+            continue
+        con.execute("UPDATE periodic_new SET doc_at=?" + (", status='반영', done_at=?" if ok else "") + " WHERE status='대기' AND corp_code=? AND bsns_year=? AND reprt_code=?",
+                    (now(), *((now(),) if ok else ()), cc, y, rc))
+        n += bool(ok)
+    con.commit()
+    bad = [k[0] for k, ok in res.items() if not ok]
+    nm = dict(con.execute("SELECT corp_code, corp_name FROM company").fetchall())
+    print(f"[periodic] 재무 API가 빈 보고서 {len(res)}건을 원문에서 읽음 → 반영 {n}건" + (f" · 미반영 {', '.join(nm.get(c, c) for c in bad)}" if bad else ""), flush=True)
+    return n
+
+
 def process(con=None, limit=None, days=None, light=False, workers=4):
     """대기 중인 새 정기보고서 반영. 반환 반영한 회사 수
     light=True(아침 daily): 재무·KPI만. 주석 원문 갱신·XBRL 상각비는 야간 catchup(light=False)에서 — 11-13 첫 실행이 658사에
@@ -160,6 +193,7 @@ def process(con=None, limit=None, days=None, light=False, workers=4):
             if (b // (workers * 5)) % 10 == 9:
                 print(f"[periodic] {min(b + workers * 5, len(pend))}/{len(pend)} · 반영 {n_ok}", flush=True)
     print(f"[periodic] 재무 반영 {n_ok}건 · 재무 API 미게시(다음 실행 재시도) {n_wait}건 · DART {common.CALLS - c0}콜", flush=True)
+    n_ok += _from_docs(con, today)
     if light:
         return n_ok
     todo = [r[0] for r in con.execute("SELECT DISTINCT corp_code FROM periodic_new WHERE status='반영' AND notes_at IS NULL")]
