@@ -852,6 +852,8 @@ def main():
         __import__("audit_fs").loss_fix(con, apply=a.type.endswith("정정"))
         if a.type.endswith("정정"):
             print("KPI 재계산:", __import__("financials").rebuild_kpi_all(con), "건", flush=True)
+    elif a.job == "rawdump" and a.type == "보류목록":        # 2026-12-27: 상각비 안전장치가 보류한 칸 전체 목록(읽기 전용)
+        __import__("da_guard").hold_list(con)
     elif a.job == "rawdump" and a.type == "계정중복점검":     # 2026-12-26: 같은 이름 계정이 덮어써져 총차입금이 과소인 회사 집계(읽기 전용)
         __import__("audit_fs").dup_scan(con); __import__("audit_fs").dup_scan_api(con)
     elif a.job == "rawdump" and a.type == "계정중복수정":     # 위에서 찾은 보고서의 재무상태표만 원문에서 다시 읽어 교체(보강 한도 8,500 안에서)

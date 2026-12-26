@@ -97,6 +97,17 @@ def check(con):
     return len(hold)
 
 
+def hold_list(con):
+    """보류 칸 전체를 새 값의 출처별로 출력 — 읽기 전용(승인 판단용)"""
+    from collections import Counter
+    rows = con.execute("""SELECT c.corp_name, h.bsns_year, h.reprt_code, h.fs_div, h.da, h.new_da, k.da, k.da_src, h.src, h.why FROM da_hold h
+                          JOIN company c USING(corp_code) LEFT JOIN fin_kpi k USING(corp_code, bsns_year, reprt_code, fs_div) ORDER BY k.da_src, c.corp_name, h.bsns_year""").fetchall()
+    e = lambda v: "-" if v is None else f"{v / 1e8:,.1f}"
+    print(f"[보류목록] {len(rows)}칸 · 새 값 출처 {dict(Counter(r[7] for r in rows))}", flush=True)
+    for r in rows:
+        print(f"[보류목록] {r[0]}|{r[1]}|{r[2]}|{r[3]}|{e(r[4])}|{e(r[6])}|{r[7]}|{r[8]}|{r[9]}", flush=True)
+
+
 def accept(con):
     _ensure(con)
     n = con.execute("SELECT COUNT(*) FROM da_hold").fetchone()[0]
