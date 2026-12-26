@@ -450,10 +450,26 @@ def gap_rows(con, since="2025"):
     return [o[:8] for o in out]
 
 
-def merge_redo(con):
+def show_rows(con, field="gap1", n=40):
+    """근거확인된 답의 원문 상각 행을 그대로 출력 — 사람이 대조하기 위한 것(값 변경 없음, AI 0)"""
+    from business import fetch_document_xml
+    from notes_v2 import extract_notes_v2
+    nm = {r[0]: r[1] for r in con.execute("SELECT corp_code, corp_name FROM company")}
+    for r in con.execute("SELECT * FROM ai_verify WHERE field=? AND reason LIKE '[합계확인] [근거확인]%' LIMIT ?", (field, n)).fetchall():
+        try:
+            xml = fetch_document_xml(r[12]); ctx = _render(extract_notes_v2(xml), r[3], xml)
+        except Exception as e:  # noqa
+            print(f"  [원문실패] {r[12]} {str(e)[:60]}", flush=True); continue
+        cf = _cf_sum(ctx)
+        print(f"[원문행] {nm.get(r[0])} {r[1]} {r[2]} {r[3]} {r[12]} · AI {r[7]/1e8:,.2f}억 {r[11]} · 현금흐름 조정 {'없음' if not cf else f'{cf/1e8:,.2f}억'} · 사용권 {_rou_place(xml, r[3], ctx)}", flush=True)
+        lines = [ln for ln in ctx.splitlines() if re.search(r"^\[|상각|단위", ln)]
+        print("\n".join("     " + ln[:220] for ln in lines[:28]), flush=True)
+
+
+def merge_redo(con, fields=("jump3",)):
     """다시 물은 답(jump3) 중 근거확인된 것만 jump2로"""
-    n = con.execute("""INSERT OR REPLACE INTO ai_verify SELECT corp_code, bsns_year, reprt_code, fs_div, 'jump2', site_val, alt_val, ai_val, verdict, evidence, reason, comp, rcept_no, model, tin, tout, at
-                       FROM ai_verify WHERE field IN ('jump3', 'gap1') AND reason LIKE '[합계확인] [근거확인]%' AND ai_val > 0""").rowcount
+    n = con.execute(f"""INSERT OR REPLACE INTO ai_verify SELECT corp_code, bsns_year, reprt_code, fs_div, 'jump2', site_val, alt_val, ai_val, verdict, evidence, reason, comp, rcept_no, model, tin, tout, at
+                       FROM ai_verify WHERE field IN ({','.join(repr(f) for f in fields)}) AND reason LIKE '[합계확인] [근거확인]%' AND ai_val > 0""").rowcount
     con.commit(); print(f"[verify_ai] 다시 물은 답 중 근거확인 {n}행 → 반영 후보", flush=True)
 
 

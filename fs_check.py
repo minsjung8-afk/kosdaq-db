@@ -113,3 +113,17 @@ def run(con, n=40, usd=3.0, only=None):
     con.commit()
     print("[fs_check] 항목별 일치/차이/근거X: " + " · ".join(f"{ITEMS[k]} {a}/{b}/{c}" for k, (a, b, c) in tally.items()), flush=True)
     print(f"[fs_check] 입력 {st[0]:,} · 출력 {st[1]:,} · ${cost():.3f}", flush=True)
+
+
+def rev_missing(con, since="2025"):
+    """매출이 빈 최근 재무 — 손익계산서 첫 줄들을 출력해 계정명 규칙에서 빠진 이름을 찾는다(읽기 전용)"""
+    q = con.execute("""SELECT k.corp_code, c.corp_name, c.market, k.bsns_year, k.reprt_code, k.fs_div, k.op_income FROM fin_kpi k JOIN company c USING(corp_code)
+                       WHERE k.revenue IS NULL AND k.bsns_year >= ? AND k.total_assets IS NOT NULL AND c.delisted_dt IS NULL ORDER BY k.corp_code, k.bsns_year DESC, k.reprt_code DESC""", (since,)).fetchall()
+    seen = set()
+    print(f"[매출빈칸] {len(q)}칸 · {len({r[0] for r in q})}사", flush=True)
+    for r in q:
+        if r[0] in seen:
+            continue
+        seen.add(r[0])
+        rows = con.execute("SELECT sj_div, account_nm, thstrm_amount FROM fin_raw WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=? AND sj_div IN ('IS','CIS') ORDER BY sj_div DESC, ord LIMIT 7", tuple(r)[:1] + tuple(r)[3:6]).fetchall()
+        print(f"  {r[1]} {r[2]} {r[3]} {r[4]} {r[5]} 영업이익 {'-' if r[6] is None else f'{r[6]/1e8:,.1f}'} | " + " / ".join(f"{x[1]} {'-' if x[2] is None else f'{x[2]/1e8:,.1f}'}" for x in rows)[:330], flush=True)

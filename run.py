@@ -864,6 +864,9 @@ def main():
                 _va.run_rows(con, _va.redo_rows(con), "claude-sonnet-5-5", 6, "jump3")
                 _g = _va.gap_rows(con); _va.run_rows(con, _g[::max(1, len(_g) // 40)][:40], "claude-sonnet-5-5", 1.5, "gap1")
                 __import__("fs_check").run(con, n=60, usd=3)
+            elif _n == "튐반영":                          # 12-26: 다시 물은 답 중 근거확인만 반영 + 빈칸 시험분은 원문 행만 출력 + 매출 빈칸 원인
+                _va.merge_redo(con); _va.apply_jump(con); _va.show_rows(con)
+                __import__("fs_check").rev_missing(con)
             elif _n == "튐재검산":                        # 12-26: AI 0원 — 보류한 답을 현금흐름 조정 합계·재무상태표로 재검산(값 변경 없음)
                 _va.recheck_jump(con)
             elif _n.startswith("튐재질의"):               # 12-26: 합계 불일치·값 없음만 개선한 발췌로 다시 묻기('AI판정튐재질의20' = 20건 시험)
