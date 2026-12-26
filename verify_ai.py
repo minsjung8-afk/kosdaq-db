@@ -300,6 +300,14 @@ def apply_jump(con, field="jump2"):
     """판정이 '[합계확인]'인 행을 field='da_ok'로 옮기고 KPI 재계산(오래된 기간부터) — financials.build_kpi가 da_ok를 읽음"""
     from financials import build_kpi
     rows = con.execute("SELECT * FROM ai_verify WHERE field=? AND reason LIKE '[합계확인]%' AND ai_val > 0", (field,)).fetchall()
+    # 12-26 전체 593건 뒤 원문 대조: 합계만 맞는 건은 20건 중 2건이 틀림(대한제분·KTcs — 유형자산에 이미 든 사용권 상각을 한 번 더 더함).
+    #   현금흐름 조정 합계까지 맞는 '근거확인' 건은 32건 모두 일치 → 이 등급만 반영. 이미 판정한 건은 실행 로그에서 뽑은 목록(da_ok_keys.json), 새 판정은 reason의 표시로 가름
+    kp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "da_ok_keys.json")
+    keep = {tuple(k) for k in json.load(open(kp, encoding="utf-8"))} if os.path.exists(kp) else set()
+    n0 = len(rows)
+    rows = [r for r in rows if (r[12], r[3]) in keep or "[근거확인]" in (r[10] or "")]
+    con.execute("DELETE FROM ai_verify WHERE field='da_ok'")
+    print(f"[verify_ai] 합계확인 {n0}행 중 근거확인 {len(rows)}행만 반영 대상", flush=True)
     before = {(r[0], r[1], r[2], r[3]): r[4] for r in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div, da FROM fin_kpi")}
     cum = {}
     for r in rows:
@@ -385,7 +393,7 @@ def run_rows(con, rows, model, usd, field):
                 v = None
             g = bool(js.get("_grounded"))
             con.execute("INSERT OR REPLACE INTO ai_verify VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (*r[:4], field, r[4], r[5], v, js.get("verdict") or "응답오류", str(js.get("evidence") or raw), ("[합계확인] " if js.get("_sum") else "[합계불일치] ") + str(js.get("reason") or ""),
+                        (*r[:4], field, r[4], r[5], v, js.get("verdict") or "응답오류", str(js.get("evidence") or raw), ("[합계확인] " if js.get("_sum") else "[합계불일치] ") + ("[근거확인] " if g else "") + str(js.get("reason") or ""),
                          json.dumps(js.get("components"), ensure_ascii=False), r[6], model, tin, tout, now()))
             con.commit()
             n += 1
