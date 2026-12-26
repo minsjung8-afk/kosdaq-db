@@ -847,6 +847,10 @@ def main():
             print(f"  {r[0]} {r[1]} {r[2]} {r[3]}: XBRL {r[4]/1e8:,.1f}억(감가 {(r[8] or 0)/1e8:,.1f}·무형 {(r[9] or 0)/1e8:,.1f}·사용권 {(r[10] or 0)/1e8:,.1f}) vs 주석표 {r[5]/1e8:,.1f}억[{r[6]}] [{r[7]}]", flush=True)
     elif a.job == "rawdump" and a.type.startswith("감사재무대조"):   # 2026-12-26: 감사보고서 추출 재무값을 원문과 AI 대조(사이트 값 변경 없음). '감사재무대조40' = 40건
         __import__("fs_check").run(con, n=int(a.type[len("감사재무대조"):] or 40), usd=a.budget or 3)
+    elif a.job == "rawdump" and a.type in ("손실부호점검", "손실부호정정"):   # 2026-12-26: '영업손실'이 양수로 저장돼 이익으로 보이는 감사보고서 비상장사(DART 0)
+        __import__("audit_fs").loss_fix(con, apply=a.type.endswith("정정"))
+        if a.type.endswith("정정"):
+            print("KPI 재계산:", __import__("financials").rebuild_kpi_all(con), "건", flush=True)
     elif a.job == "rawdump" and a.type == "계정중복점검":     # 2026-12-26: 같은 이름 계정이 덮어써져 총차입금이 과소인 회사 집계(읽기 전용)
         __import__("audit_fs").dup_scan(con); __import__("audit_fs").dup_scan_api(con)
     elif a.job == "rawdump" and a.type == "계정중복수정":     # 위에서 찾은 보고서의 재무상태표만 원문에서 다시 읽어 교체(보강 한도 8,500 안에서)
@@ -867,6 +871,10 @@ def main():
             elif _n == "튐반영":                          # 12-26: 다시 물은 답 중 근거확인만 반영 + 빈칸 시험분은 원문 행만 출력 + 매출 빈칸 원인
                 _va.merge_redo(con); _va.apply_jump(con); _va.show_rows(con)
                 __import__("fs_check").rev_missing(con)
+            elif _n == "튐빈칸":                          # 12-26: 상각비 빈칸 전체를 원문으로 판정(시험 39건 중 근거확인분 원문 행 대조 완료). 반영은 '튐빈칸반영'
+                _va.run_rows(con, _va.gap_rows(con), "claude-sonnet-5-5", a.budget or 8, "gap1")
+            elif _n == "튐빈칸반영":
+                _va.merge_redo(con, ("jump3", "gap1")); _va.apply_jump(con)
             elif _n == "튐재검산":                        # 12-26: AI 0원 — 보류한 답을 현금흐름 조정 합계·재무상태표로 재검산(값 변경 없음)
                 _va.recheck_jump(con)
             elif _n.startswith("튐재질의"):               # 12-26: 합계 불일치·값 없음만 개선한 발췌로 다시 묻기('AI판정튐재질의20' = 20건 시험)

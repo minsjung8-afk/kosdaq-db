@@ -6,7 +6,7 @@ REPRT = {"11011": "사업", "11012": "반기", "11013": "1Q", "11014": "3Q"}
 # KPI 매핑: (우선 account_id 리스트, 보조 account_nm 키워드)
 KPI_MAP = {
     "revenue":      (["ifrs-full_Revenue", "ifrs-full_RevenueFromContractsWithCustomers"],
-                     ["매출액", "수익(매출액)", "영업수익", "매출", "수익", "영업수익(매출액)", "매출액(영업수익)", "매출및지분법손익", "순영업수익"]),
+                     ["매출액", "수익(매출액)", "영업수익", "매출", "수익", "영업수익(매출액)", "매출액(영업수익)", "매출액(수익)", "매출및지분법손익", "순영업수익"]),
     "op_income":    (["dart_OperatingIncomeLoss"], ["영업이익", "영업이익(손실)", "영업손익", "영업손실"]),
     "cogs":         (["ifrs-full_CostOfSales"], ["매출원가", "영업원가"]),
     "net_income":   (["ifrs-full_ProfitLoss"], ["당기순이익", "당기순이익(손실)", "당기순손익", "당기순손실", "연결당기순이익", "연결당기순이익(손실)",
@@ -328,6 +328,10 @@ def _norm_nm(nm):
     s = (nm or "").replace(" ", "").replace("\u3000", "")
     s = re.sub(r"\((주석|주|Note|\*)[^)]*\)|<[^>]*>|\[[^\]]*\]", "", s)
     s = re.sub(r"^(\(\d+\)|([ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+|[IVXㅣl]+|\d+|[가-하])[.)])", "", s)   # 'ㅣ.영업활동…'(자모 ㅣ를 로마자 Ⅰ로 쓴 표, 에스피엘)
+    s = re.sub(r"^[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫIVX]+[.)]?(?=[가-힣])|^[.·]+(?=[가-힣])", "", s)          # 'III영업이익(손실)'·'ⅩII.당기순손실'·'.매출액'(2026-12-26)
+    s = re.sub(r"\([A-Za-z&,\-/']+\)$", "", s)                                               # '영업수익(Operatingincome)'
+    if s.endswith(")") and "(" not in s:
+        s = s[:-1]                                                                          # '매출액)'
     return s
 
 
@@ -340,6 +344,14 @@ def _rev_fallback(rows, op):
     ① 손익계산서에 '영업비용' 합계 줄이 있으면 영업이익 + 영업비용 (항등식)
     ② 아니면 '영업이익·영업비용' 줄보다 위(영업 구간)에 있는 수익 구성 줄의 합 — 영업외 구간의 이자·배당수익은 제외
     → (값, 출처) 또는 (None, None)"""
+    d = {}
+    for r in rows:                                          # ⓪ 매출원가 + 매출총이익(항등식) — 매출 줄 이름이 제각각인 감사보고서('고객과의계약에서생기는수익'·'매출액및지분법이익'·'.매출액', 2026-12-26)
+        if r["sj_div"] in ("IS", "CIS") and r.get("thstrm_amount") is not None:
+            d.setdefault(_norm_nm(r["account_nm"]), r["thstrm_amount"])
+    cg = next((v for n, v in d.items() if n.startswith(("매출원가", "영업원가"))), None)
+    gp = next((v for n, v in d.items() if _re_mod.fullmatch(r"매출총(이익|손익|손실|이익\(손실\))", n)), None)
+    if cg and gp is not None:
+        return abs(cg) + gp, "매출원가+매출총이익"
     isr = sorted([r for r in rows if r["sj_div"] in ("IS", "CIS")], key=lambda r: (r["sj_div"] != "IS", r.get("ord") if r.get("ord") is not None else 10**6))
     if not isr:
         return None, None

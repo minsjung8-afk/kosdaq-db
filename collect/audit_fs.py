@@ -201,6 +201,11 @@ def parse_statements(xml_text):
         if sj == "CF" and cur_sj != "CF":
             cur_sj = "CF"
         found.setdefault(sj, {"unit": unit, "rows": []})["rows"].extend(rows)   # 쪽 나뉜 표는 이어붙임
+    for sj in ("IS", "CIS"):                        # '영업손실 32.2'(양수 표기)를 음수로
+        if sj in found:
+            f = _loss_flip(found[sj]["rows"])
+            if f:
+                found[sj]["rows"] = [(n, -c if c is not None and n in f else c, -p if p is not None and n in f else p) for n, c, p in found[sj]["rows"]]
     if "BS" in found:                               # 유동·비유동에 같은 이름이 있는 부채 계정 구분(저장 키가 계정명이라 하나가 사라지던 문제) — 감사보고서·분기 원문·리츠 경로 공통
         fix = _dup_names(found["BS"]["rows"])
         if fix:
@@ -227,6 +232,102 @@ def _dup_names(rows):
         if len(a) == 1 and len(b) == 1 and "유동" not in n and f"유동{n}" not in names and f"비유동{n}" not in names:
             out[a[0]], out[b[0]] = f"유동{n}", f"비유동{n}"
     return out
+
+
+_LOSS_RE = re.compile(r"(매출총|영업|(연결)?(당기|분기|반기|당분기|당반기|당해연도|누적)(연결)?순?|(연결)?순|(법인세(비용|등)?)?차감전.{0,10}|계속(사업|영업)(당기)?순?|(당기|분기|반기)?(총|연결)?포괄|(당기|분기|반기)총포괄)손실")
+
+
+def _loss_flip(rows):
+    """'영업손실 32.2'처럼 손실 전용 이름에 양수로 적힌 줄 → 부호를 음수로 바꿀 이름 집합(2026-12-26: 손실이 이익으로 저장되던 문제).
+    rows = [(계정명, 당기, 전기)] 손익계산서. 한 줄의 표기 방식은 당기 값의 부호로 정한다(당기 양수 = '양수가 손실' 표기 → 당기·전기 모두 반전, 당기 음수 = 괄호 표기 → 그대로).
+    영업손실은 매출총이익−판관비(매출이 없으면 −판관비)로 검산해 실제 이익이면 바꾸지 않는다"""
+    norm = financials._norm_nm
+    val = {}
+    for nm, c, p in rows:
+        val.setdefault(norm(nm), c)
+    out = set()
+    for nm, c, p in rows:
+        n = norm(nm)
+        if not _LOSS_RE.fullmatch(n):
+            continue
+        ref = c if c else p
+        if not ref or ref < 0:
+            continue
+        if n == "영업손실" and c:
+            sga = next((val[x] for x in ("판매비와관리비", "판매비및관리비", "판매관리비", "관리비및판매비") if val.get(x)), None)
+            gp = next((val[x] for x in ("매출총이익", "매출총이익(손실)", "매출총손익") if val.get(x) is not None), None)
+            if gp is None and val.get("매출총손실"):
+                gp = -abs(val["매출총손실"])
+            if sga is not None and gp is not None and abs((gp - abs(sga)) - c) <= max(1e3, abs(c) * 0.001):
+                continue                                    # 검산하면 이익(계정명 오기)
+        out.add(nm)
+    return out
+
+
+def loss_fix(con, apply=False):
+    """저장된 감사보고서 출처 손익계산서의 손실 부호 점검·정정. DART 0. '전기' 열에서 온 행은 같은 보고서의 당기 행 표기 방식을 따른다"""
+    from collections import defaultdict, Counter
+    names = {r[0]: r[1] for r in con.execute("SELECT corp_code, corp_name FROM company")}
+    g = defaultdict(list)
+    for r in con.execute("""SELECT corp_code, bsns_year, reprt_code, fs_div, sj_div, account_nm, thstrm_amount, frmtrm_amount, rcept_no, rowid FROM fin_raw
+                            WHERE sj_div IN ('IS','CIS') AND account_id='-표준계정코드 미사용-' ORDER BY ord"""):
+        g[tuple(r)[:5]].append(tuple(r)[5:])
+    api = con.execute("""SELECT COUNT(*) FROM fin_raw WHERE sj_div IN ('IS','CIS') AND account_id='dart_OperatingIncomeLoss' AND REPLACE(account_nm,' ','')='영업손실' AND thstrm_amount>0""").fetchone()[0]
+    flips, st = {}, Counter()
+    cur = {}
+    for k, rows in g.items():
+        if ":" in (rows[0][3] or ""):
+            continue
+        f = _loss_flip([(r[0], r[1], r[2]) for r in rows])
+        cur[(k[0], k[3], k[4], rows[0][3])] = f
+        if f:
+            flips[k] = f
+    for k, rows in g.items():
+        rn = rows[0][3] or ""
+        if ":" not in rn:
+            continue
+        f = cur.get((k[0], k[3], k[4], rn.split(":")[0]))
+        if f is None:                                       # 당기 행이 정정본 등으로 바뀐 경우: 그 줄 자체로 판정
+            f = _loss_flip([(r[0], r[1], r[2]) for r in rows])
+        f = {n for n in f if any(r[0] == n and r[1] for r in rows)}
+        if f:
+            flips[k] = f
+    opk = []
+    for k, f in flips.items():
+        for n in f:
+            st[financials._norm_nm(n)] += 1
+        if any(financials._norm_nm(n) == "영업손실" for n in f):
+            opk.append(k)
+    print(f"[손실부호] 정정 대상 보고서 {len(flips):,}건 · {len({k[0] for k in flips}):,}사 · 그중 영업손익 {len(opk):,}건 {len({k[0] for k in opk}):,}사 · 계정별 {dict(st.most_common(12))} · 재무 API 출처에서 같은 의심 {api}건", flush=True)
+    show = []
+    for k in opk:
+        if k[1] >= "2025":
+            v = next(r[1] for r in g[k] if financials._norm_nm(r[0]) == "영업손실")
+            show.append((abs(v or 0), k, v))
+    for _, k, v in sorted(show, reverse=True)[:60]:
+        d = {financials._norm_nm(r[0]): r[1] for r in g[k]}
+        e = lambda x: "-" if x is None else f"{x/1e8:,.1f}"
+        print(f"  {names.get(k[0])} {k[1]} {k[2]} {k[3]} 영업손실 {e(v)} · 매출총이익 {e(d.get('매출총이익', d.get('매출총손실')))} · 판관비 {e(d.get('판매비와관리비'))} · 세전 {[(n, e(x)) for n, x in d.items() if '차감전' in n][:1]}", flush=True)
+    if not apply:
+        return
+    try:
+        short = {r[0] for r in con.execute("SELECT corp_code FROM short_fy")}
+    except Exception:  # noqa
+        short = set()
+    todo = set()
+    for k, f in flips.items():
+        if k[0] in short:
+            continue
+        for r in g[k]:
+            if r[0] in f:
+                con.execute("UPDATE fin_raw SET thstrm_amount = -thstrm_amount, frmtrm_amount = -frmtrm_amount WHERE rowid=?", (r[4],))
+        todo.add(k[:3])
+    con.commit()
+    sc = sorted({k[0] for k in flips} & short)
+    if sc:
+        import short_fy
+        short_fy.run(sc, con=con, force=True)
+    print(f"[손실부호] 정정 {len(todo):,}건 저장 · 리츠 재조립 {len(sc)}사", flush=True)
 
 
 def dup_scan(con):
