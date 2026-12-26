@@ -848,7 +848,7 @@ def main():
     elif a.job == "rawdump" and a.type.startswith("감사재무대조"):   # 2026-12-26: 감사보고서 추출 재무값을 원문과 AI 대조(사이트 값 변경 없음). '감사재무대조40' = 40건
         __import__("fs_check").run(con, n=int(a.type[len("감사재무대조"):] or 40), usd=a.budget or 3)
     elif a.job == "rawdump" and a.type == "계정중복점검":     # 2026-12-26: 같은 이름 계정이 덮어써져 총차입금이 과소인 회사 집계(읽기 전용)
-        __import__("audit_fs").dup_scan(con)
+        __import__("audit_fs").dup_scan(con); __import__("audit_fs").dup_scan_api(con)
     elif a.job == "rawdump" and a.type == "계정중복수정":     # 위에서 찾은 보고서의 재무상태표만 원문에서 다시 읽어 교체(보강 한도 8,500 안에서)
         __import__("common").SOFT_CAP = 8500
         __import__("audit_fs").dup_fix(con)

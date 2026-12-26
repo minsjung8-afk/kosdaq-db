@@ -266,6 +266,37 @@ def dup_scan(con):
     return bad
 
 
+def dup_scan_api(con):
+    """재무 API로 받은 보고서 중, 회사 고유 계정(표준코드 없음)의 차입계정이 유동·비유동 같은 이름이라 하나가 사라졌을 가능성 집계 — 읽기 전용.
+    비유동 구간에만 남은 고유 차입계정이 있고, 유동부채 소계가 남은 유동 구성항목 합보다 1%·1억 넘게 큰 것"""
+    from collections import defaultdict
+    nm = {r[0]: r[1] for r in con.execute("SELECT corp_code, corp_name FROM company")}
+    g = defaultdict(list)
+    keys = {tuple(r) for r in con.execute("""SELECT DISTINCT corp_code, bsns_year, reprt_code, fs_div FROM fin_raw WHERE sj_div='BS' AND account_id='-표준계정코드 미사용-'
+                                             AND (account_nm LIKE '%차입%' OR account_nm LIKE '%사채%' OR account_nm LIKE '%리스부채%')""")}
+    for r in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div, ord, account_nm, thstrm_amount, rcept_no, account_id FROM fin_raw WHERE sj_div='BS' ORDER BY ord"):
+        if tuple(r)[:4] in keys:
+            g[tuple(r)[:4]].append(tuple(r)[4:])
+    out = []
+    for k, rows in g.items():
+        if all(r[4] == "-표준계정코드 미사용-" for r in rows):
+            continue
+        at = lambda *n: next((r[0] for r in rows if financials._norm_nm(r[1]) in n), None)
+        cl, ncl, tl = at("유동부채"), at("비유동부채"), at("부채총계")
+        if cl is None or ncl is None or not cl < ncl:
+            continue
+        cur = [r for r in rows if cl < r[0] < ncl]
+        tot = next(r[2] for r in rows if r[0] == cl) or 0
+        miss = tot - sum(r[2] or 0 for r in cur)
+        dup = [(r[1], r[2]) for r in rows if r[0] > ncl and r[4] == "-표준계정코드 미사용-" and r[2] and financials._BOR_NM.search(financials._norm_nm(r[1]))
+               and not financials._BOR_EX.search(financials._norm_nm(r[1])) and not re.search(r"유동|장기|단기", r[1])]
+        if cur and dup and miss > max(1e8, tot * 0.01):
+            out.append((miss, k, dup, rows[0][3]))
+    print(f"[계정중복-API] 의심 {len(out)}건 · {len({o[1][0] for o in out})}사", flush=True)
+    for miss, k, dup, rn in sorted(out, key=lambda o: (o[1][1], o[0]), reverse=True)[:50]:
+        print(f"  {nm.get(k[0])} {k[1]} {k[2]} {k[3]} {rn} 유동부채 차이 {miss/1e8:,.1f}억 · {[(a, round(v/1e8, 1)) for a, v in dup]}", flush=True)
+
+
 def dup_fix(con):
     """dup_scan이 찾은 보고서의 재무상태표만 원문에서 다시 읽어 교체 → KPI 재계산. 자산총계·부채총계가 저장값과 같을 때만 교체(다르면 건너뛰고 기록)"""
     import common
