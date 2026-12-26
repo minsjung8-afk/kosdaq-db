@@ -849,9 +849,11 @@ def main():
         import verify_ai as _va
         _n = a.type[len("AI판정"):]
         if _n.startswith("튐"):                           # 2026-12-26 사용자 "1번 당장 하고": 분기 상각비가 튀는 칸을 원문과 대조. 'AI판정튐30' = 보고서 30건을 두 모델로 시험(사이트 값 변경 없음)
-            _rows = _va.jump_rows(con, int(_n[1:]) if _n[1:].isdigit() else None)
-            for _m in ("claude-haiku-5-5", "claude-sonnet-5-5"):
-                _va.run_rows(con, _rows, _m, a.budget or 2.5, "jump:" + _m)
+            # 12-26 시험: Sonnet 29/30 원문 일치, Haiku는 오답·해석 실패 다수 → Sonnet만. 'AI판정튐전체' = 판정만(값 변경 없음), 'AI판정튐적용' = 합계확인 행을 KPI에 반영
+            if _n == "튐적용":
+                _va.apply_jump(con)
+            else:
+                _va.run_rows(con, _va.jump_rows(con, int(_n[1:]) if _n[1:].isdigit() else None), "claude-sonnet-5-5", a.budget or 2.5, "jump2")
         elif _n == "점검":                                  # 대상 분포만(DART·AI 0)
             _va.dist(con)
         elif _n == "재판정":                              # 발췌 개선 후 지난 표본 재판정(보관 주석, DART 0콜)
