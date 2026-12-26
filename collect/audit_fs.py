@@ -330,6 +330,30 @@ def loss_fix(con, apply=False):
     print(f"[손실부호] 정정 {len(todo):,}건 저장 · 리츠 재조립 {len(sc)}사", flush=True)
 
 
+def loss_scan_api(con):
+    """재무 API 출처: 이름은 '영업손실'인데 양수인 행을 매출총이익−판관비로 검산해 분류(읽기 전용)"""
+    from collections import Counter
+    names = {r[0]: (r[1], r[2]) for r in con.execute("SELECT corp_code, corp_name, market FROM company")}
+    st = Counter()
+    for r in con.execute("""SELECT corp_code, bsns_year, reprt_code, fs_div, sj_div, thstrm_amount, rcept_no FROM fin_raw WHERE sj_div IN ('IS','CIS') AND account_id='dart_OperatingIncomeLoss'
+                            AND REPLACE(account_nm,' ','') LIKE '%영업손실' AND thstrm_amount>0 ORDER BY bsns_year DESC""").fetchall():
+        d = {}
+        for n, i, v in con.execute("SELECT account_nm, account_id, thstrm_amount FROM fin_raw WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=? AND sj_div IN ('IS','CIS')", tuple(r)[:4]):
+            d.setdefault(financials._norm_nm(n), v); d.setdefault(i, v)
+        gp = next((d[x] for x in ("ifrs-full_GrossProfit", "매출총이익") if d.get(x) is not None), None)
+        if gp is None and d.get("매출액") is not None and d.get("매출원가") is not None:
+            gp = d["매출액"] - abs(d["매출원가"])
+        sga = next((d[x] for x in ("dart_TotalSellingGeneralAdministrativeExpenses", "판매비와관리비") if d.get(x)), None)
+        rev = next((d[x] for x in ("ifrs-full_Revenue", "매출액", "영업수익") if d.get(x)), None); oe = d.get("영업비용")
+        calc = gp - abs(sga) if gp is not None and sga else rev - abs(oe) if rev and oe else None
+        v = r[5]; t = max(1e6, v * 0.01)
+        k = "검산불가" if calc is None else "실제 손실" if abs(calc + v) <= t else "실제 이익" if abs(calc - v) <= t else "불일치"
+        st[k] += 1
+        e = lambda x: "-" if x is None else f"{x/1e8:,.1f}"
+        print(f"  [{k}] {names.get(r[0])} {r[1]} {r[2]} {r[3]} {r[6]} 영업손실 {e(v)} · 검산 {e(calc)} · 세전 {e(d.get('ifrs-full_ProfitLossBeforeTax'))}", flush=True)
+    print(f"[손실부호-API] {dict(st)}", flush=True)
+
+
 def dup_scan(con):
     """저장된 재무상태표에서 덮어쓰기 흔적(줄 번호 빈칸)을 찾아 회사·보고서 집계 — 읽기 전용, DART 0.
     유동부채 소계 − 남아 있는 유동부채 구성항목 합 = 덮어써진 금액의 크기(집계용일 뿐 값으로 쓰지 않음)"""

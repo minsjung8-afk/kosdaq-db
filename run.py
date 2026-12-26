@@ -874,7 +874,7 @@ def main():
             elif _n == "튐빈칸":                          # 12-26: 상각비 빈칸 전체를 원문으로 판정(시험 39건 중 근거확인분 원문 행 대조 완료). 반영은 '튐빈칸반영'
                 _va.run_rows(con, _va.gap_rows(con), "claude-sonnet-5-5", a.budget or 8, "gap1")
             elif _n == "튐빈칸반영":
-                _va.merge_redo(con, ("jump3", "gap1")); _va.apply_jump(con)
+                _va.merge_redo(con, ("jump3", "gap1")); _va.apply_jump(con); __import__("audit_fs").loss_scan_api(con); __import__("audit_fs").dup_scan_api(con)
             elif _n == "튐재검산":                        # 12-26: AI 0원 — 보류한 답을 현금흐름 조정 합계·재무상태표로 재검산(값 변경 없음)
                 _va.recheck_jump(con)
             elif _n.startswith("튐재질의"):               # 12-26: 합계 불일치·값 없음만 개선한 발췌로 다시 묻기('AI판정튐재질의20' = 20건 시험)
