@@ -91,7 +91,7 @@ def init_usage(con, job):
         common.BASE = con.execute("SELECT COALESCE(SUM(calls),0) FROM dart_usage WHERE dt=? AND COALESCE(run_id,'')<>?", (today, _RUN_ID)).fetchone()[0]
         # 2026-12-09: 야간 보강(catchup·chain·da_backfill)이 8,500을 다 쓰면 아침 daily(시세·수시공시)·subst·verify까지 막히던 문제(12/9 실측) → 일일 필수 작업은 공식 한도 직전 9,800까지 허용. 보강 작업은 종전 8,500 유지
         _env = __import__("os").environ
-        if job in ("daily", "newlist", "subst", "verify", "price") and not _env.get("DART_SOFT_CAP") and not _env.get("KOSDAQ_IN_CHAIN"):
+        if job in ("daily", "newlist", "subst", "verify", "price", "rawdump") and not _env.get("DART_SOFT_CAP") and not _env.get("KOSDAQ_IN_CHAIN"):
             common.SOFT_CAP = 9800
         def flush():                      # 병렬 수집은 워커 스레드에서 호출되므로 스레드 전용 연결을 새로 연다
             import sqlite3
@@ -848,7 +848,11 @@ def main():
     elif a.job == "rawdump" and a.type.startswith("AI판정"):   # 2026-11-09 사용자 '1번부터, 예산 50달러 이내': 의심 상각비 행을 Sonnet이 원문으로 판정(사이트 값 자동 변경 없음). 'AI판정25' = 25건
         import verify_ai as _va
         _n = a.type[len("AI판정"):]
-        if _n == "점검":                                  # 대상 분포만(DART·AI 0)
+        if _n.startswith("튐"):                           # 2026-12-26 사용자 "1번 당장 하고": 분기 상각비가 튀는 칸을 원문과 대조. 'AI판정튐30' = 보고서 30건을 두 모델로 시험(사이트 값 변경 없음)
+            _rows = _va.jump_rows(con, int(_n[1:]) if _n[1:].isdigit() else None)
+            for _m in ("claude-haiku-5-5", "claude-sonnet-5-5"):
+                _va.run_rows(con, _rows, _m, a.budget or 2.5, "jump:" + _m)
+        elif _n == "점검":                                  # 대상 분포만(DART·AI 0)
             _va.dist(con)
         elif _n == "재판정":                              # 발췌 개선 후 지난 표본 재판정(보관 주석, DART 0콜)
             _va.report(con, _va.run(con, cache_only=True, rejudge=True))
