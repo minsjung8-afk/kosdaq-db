@@ -201,6 +201,10 @@ def parse_statements(xml_text):
         if sj == "CF" and cur_sj != "CF":
             cur_sj = "CF"
         found.setdefault(sj, {"unit": unit, "rows": []})["rows"].extend(rows)   # 쪽 나뉜 표는 이어붙임
+    if "BS" in found:                               # 유동·비유동에 같은 이름이 있는 부채 계정 구분(저장 키가 계정명이라 하나가 사라지던 문제) — 감사보고서·분기 원문·리츠 경로 공통
+        fix = _dup_names(found["BS"]["rows"])
+        if fix:
+            found["BS"]["rows"] = [(fix.get(i, r[0]), r[1], r[2]) for i, r in enumerate(found["BS"]["rows"], 1)]
     found["_diag"] = diag
     return found
 
@@ -231,9 +235,15 @@ def dup_scan(con):
     from collections import defaultdict
     nm = {r[0]: (r[1], r[2]) for r in con.execute("SELECT corp_code, corp_name, market FROM company")}
     g = defaultdict(list)
-    for r in con.execute("""SELECT corp_code, bsns_year, reprt_code, fs_div, ord, account_nm, thstrm_amount, rcept_no FROM fin_raw
-                            WHERE sj_div='BS' AND account_id='-표준계정코드 미사용-' ORDER BY ord"""):
-        g[tuple(r)[:4]].append(tuple(r)[4:])
+    mixed = set()                                   # 표준계정코드가 섞인 보고서(재무 API 적재)는 계정코드가 키를 구분하므로 대상이 아님
+    for r in con.execute("""SELECT corp_code, bsns_year, reprt_code, fs_div, ord, account_nm, thstrm_amount, rcept_no, account_id FROM fin_raw
+                            WHERE sj_div='BS' ORDER BY ord"""):
+        if r[8] != "-표준계정코드 미사용-":
+            mixed.add(tuple(r)[:4])
+        else:
+            g[tuple(r)[:4]].append(tuple(r)[4:8])
+    for k in mixed:
+        g.pop(k, None)
     bad = []
     for k, rows in g.items():
         at = lambda *n: next((o for o, a, v, rc in rows if financials._norm_nm(a) in n), None)
@@ -256,6 +266,72 @@ def dup_scan(con):
     return bad
 
 
+def dup_fix(con):
+    """dup_scan이 찾은 보고서의 재무상태표만 원문에서 다시 읽어 교체 → KPI 재계산. 자산총계·부채총계가 저장값과 같을 때만 교체(다르면 건너뛰고 기록)"""
+    import common
+    bad = dup_scan(con)
+    names = dict(con.execute("SELECT corp_code, corp_name FROM company").fetchall())
+    try:
+        short = {r[0] for r in con.execute("SELECT corp_code FROM short_fy")}
+    except Exception:  # noqa
+        short = set()
+    todo = {}
+    for k, *_x, rc in bad:
+        if k[0] not in short:
+            todo.setdefault((rc or "").split(":")[0], []).append((k, ":전기" in (rc or "")))
+    print(f"[계정중복수정] 다시 읽을 보고서 {len(todo):,}건 · 3·6개월 결산 리츠 {len({b[0][0] for b in bad} & short)}사는 별도 재조립", flush=True)
+    n = {"교체": 0, "총계불일치": 0, "겹침없음": 0, "읽기실패": 0}
+    chg = []
+    for i, (rn, ks) in enumerate(sorted(todo.items(), key=lambda x: x[0], reverse=True), 1):
+        if common.QUOTA_HIT:
+            print(f"[계정중복수정] DART 한도 — {i - 1}/{len(todo)}건에서 멈춤(다음 실행에서 이어감)", flush=True); break
+        try:
+            xml = fetch_document_xml(rn); secs = annual_sections(xml)
+        except Exception as e:  # noqa
+            n["읽기실패"] += len(ks); print(f"  [읽기실패] {rn} {str(e)[:80]}", flush=True); continue
+        cache, touched = {}, set()
+        for k, prior in ks:
+            cc, y, rc, fs = k
+            if fs not in cache:
+                cache[fs] = parse_statements(secs.get(fs) or xml)
+            rows = (cache[fs].get("BS") or {}).get("rows", [])
+            new = {nm: (c, p) for nm, c, p in rows}
+            old = {financials._norm_nm(r[0]): r[1] for r in con.execute("SELECT account_nm, thstrm_amount FROM fin_raw WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=? AND sj_div='BS'", k)}
+            j = 1 if prior else 0
+            def tot(d, pick, *nn):
+                return next((pick(d[x]) for x in nn if x in d and pick(d[x]) is not None), None)
+            A, L = ("자산총계", "자산합계", "자산총액", "총자산"), ("부채총계", "부채합계", "부채총액", "총부채")
+            same = all(a is not None and b is not None and abs(a - b) <= max(1e3, abs(a) * 1e-6) for a, b in
+                       ((tot(old, lambda v: v, *t), tot(new, lambda v: v[j], *t)) for t in (A, L)))
+            if not any(nm.startswith("비유동") and "유동" + nm[3:] in new for nm in new):
+                n["겹침없음"] += 1; continue
+            if not same:
+                n["총계불일치"] += 1; print(f"  [총계불일치] {names.get(cc)} {y} {rc} {fs} {rn}", flush=True); continue
+            b0 = con.execute("SELECT borrowings FROM fin_kpi WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", k).fetchone()
+            con.execute("DELETE FROM fin_raw WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=? AND sj_div='BS'", k)
+            for o, (nm, c, p) in enumerate(rows, 1):
+                con.execute("""INSERT OR REPLACE INTO fin_raw (corp_code, bsns_year, reprt_code, fs_div, sj_div, account_id, account_nm, thstrm_amount, frmtrm_amount, bfefrmtrm_amount, ord, rcept_no)
+                               VALUES (?,?,?,?,'BS','-표준계정코드 미사용-',?,?,?,NULL,?,?)""", (*k, nm, p if prior else c, None if prior else p, o, rn + (":전기" if prior else "")))
+            n["교체"] += 1; touched.add((cc, y, rc)); chg.append((k, b0[0] if b0 else None))
+        for t in touched:
+            financials.build_kpi(con, *t)
+        con.commit()
+        if i % 100 == 0:
+            print(f"[계정중복수정] {i}/{len(todo)} {n}", flush=True)
+    sc = sorted({b[0][0] for b in bad} & short)
+    if sc and not common.QUOTA_HIT:
+        import short_fy
+        short_fy.run(sc, con=con, force=True)
+    out = []
+    for k, b0 in chg:
+        b1 = con.execute("SELECT borrowings, net_borrowings, nd_ebitda FROM fin_kpi WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", k).fetchone()
+        out.append(((b1[0] or 0) - (b0 or 0), k, b0, b1[0]))
+    up = [x for x in out if x[0] > 1e6]
+    print(f"[계정중복수정] 결과 {n} · 총차입금이 바뀐 칸 {len([x for x in out if abs(x[0]) > 1e6])} (증가 {len(up)} · 감소 {len([x for x in out if x[0] < -1e6])}) · {len({x[1][0] for x in up})}사", flush=True)
+    for d, k, a, b in sorted(out, key=lambda x: -abs(x[0]))[:120]:
+        print(f"  [변경] {names.get(k[0])} {k[1]} {k[2]} {k[3]} {'-' if a is None else f'{a/1e8:,.1f}'} → {'-' if b is None else f'{b/1e8:,.1f}'}", flush=True)
+
+
 def to_api_rows(stmts, rcept_no):
     """parse_statements 결과 → fnlttSinglAcntAll 형식 목록(store_raw 입력)"""
     out = []
@@ -263,9 +339,7 @@ def to_api_rows(stmts, rcept_no):
         d = stmts.get(sj)
         if not d:
             continue
-        fix = _dup_names(d["rows"]) if sj == "BS" else {}
         for i, (nm, c, p) in enumerate(d["rows"], 1):
-            nm = fix.get(i, nm)
             out.append({"sj_div": sj, "account_id": "-표준계정코드 미사용-", "account_nm": nm,
                         "thstrm_amount": c, "frmtrm_amount": p, "bfefrmtrm_amount": None, "ord": i, "rcept_no": rcept_no})
     return out
