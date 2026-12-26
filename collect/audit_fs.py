@@ -205,6 +205,57 @@ def parse_statements(xml_text):
     return found
 
 
+def _dup_names(rows):
+    """재무상태표에 같은 계정명이 유동·비유동에 각각 있으면(리스부채·차입금·임대보증금 등) fin_raw 키(계정명)가 겹쳐 뒤 줄이 앞 줄을 덮어써
+    총차입금이 과소 → 부채 구간의 겹치는 이름에 '유동'·'비유동'을 붙여 둘 다 남긴다(2026-12-26). 반환 {줄번호: 새 이름}
+    구간은 '유동부채'·'비유동부채' 소계 줄 위치로만 정하고(머리줄이 앞에 오는 양식), 구간을 못 정하면 이름을 바꾸지 않는다"""
+    nms = [r[0] for r in rows]
+    at = lambda *k: next((i for i, n in enumerate(nms, 1) if n in k), None)
+    cl, ncl = at("유동부채"), at("비유동부채", "고정부채")
+    end = next((i for i, n in enumerate(nms, 1) if ncl and i > ncl and re.match(r"부채(총계|합계|총액)|자본(총계|금)?$", n)), len(nms) + 1)
+    ca, cash = at("유동자산"), next((i for i, n in enumerate(nms, 1) if "현금및현금성자산" in n), None)
+    if not cl or not ncl or cl > ncl or (ca and cash and ca > cash):
+        return {}
+    out, names = {}, set(nms)
+    for n in {x for x in nms if nms.count(x) > 1}:
+        a = [i for i, x in enumerate(nms, 1) if x == n and cl < i < ncl]
+        b = [i for i, x in enumerate(nms, 1) if x == n and ncl < i < end]
+        if len(a) == 1 and len(b) == 1 and "유동" not in n and f"유동{n}" not in names and f"비유동{n}" not in names:
+            out[a[0]], out[b[0]] = f"유동{n}", f"비유동{n}"
+    return out
+
+
+def dup_scan(con):
+    """저장된 재무상태표에서 덮어쓰기 흔적(줄 번호 빈칸)을 찾아 회사·보고서 집계 — 읽기 전용, DART 0.
+    유동부채 소계 − 남아 있는 유동부채 구성항목 합 = 덮어써진 금액의 크기(집계용일 뿐 값으로 쓰지 않음)"""
+    from collections import defaultdict
+    nm = {r[0]: (r[1], r[2]) for r in con.execute("SELECT corp_code, corp_name, market FROM company")}
+    g = defaultdict(list)
+    for r in con.execute("""SELECT corp_code, bsns_year, reprt_code, fs_div, ord, account_nm, thstrm_amount, rcept_no FROM fin_raw
+                            WHERE sj_div='BS' AND account_id='-표준계정코드 미사용-' ORDER BY ord"""):
+        g[tuple(r)[:4]].append(tuple(r)[4:])
+    bad = []
+    for k, rows in g.items():
+        at = lambda *n: next((o for o, a, v, rc in rows if financials._norm_nm(a) in n), None)
+        cl, ncl = at("유동부채"), at("비유동부채", "고정부채")
+        if not cl or not ncl or cl > ncl:
+            continue
+        have = {o for o, *_ in rows}
+        gaps = [o for o in range(cl + 1, ncl) if o not in have]
+        dup = [(a, v) for o, a, v, rc in rows if o > ncl and v and financials._BOR_NM.search(financials._norm_nm(a)) and not financials._BOR_EX.search(financials._norm_nm(a)) and "유동" not in a and not a.startswith(("장기", "단기"))]
+        if gaps and dup:
+            tot = next((v for o, a, v, rc in rows if o == cl), None) or 0
+            miss = tot - sum(v or 0 for o, a, v, rc in rows if cl < o < ncl)
+            bor = con.execute("SELECT borrowings FROM fin_kpi WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", k).fetchone()
+            bad.append((k, len(gaps), dup, miss, bor[0] if bor else None, rows[0][3]))
+    cos = {b[0][0] for b in bad}
+    big = [b for b in bad if b[4] is not None and b[3] > max(1e8, (b[4] or 0) * 0.05)]
+    print(f"[계정중복] 감사보고서 출처 재무상태표 {len(g):,}건 중 유동부채 구간 줄 빠짐 + 비유동 구간 같은 이름 차입계정 {len(bad):,}건 · {len(cos):,}사 · 빠진 금액이 총차입금의 5% 넘는 것 {len(big):,}건 · {len({b[0][0] for b in big}):,}사", flush=True)
+    for k, ng, dup, miss, bor, rc in sorted(big, key=lambda b: -b[3])[:60]:
+        print(f"  {nm.get(k[0], (k[0],))[0]} {k[1]} {k[2]} {k[3]} {rc} 빠진 줄 {ng} · 유동부채 차이 {miss/1e8:,.1f}억 · 현재 총차입금 {bor/1e8:,.1f}억 · {[(a, round(v/1e8, 1)) for a, v in dup]}", flush=True)
+    return bad
+
+
 def to_api_rows(stmts, rcept_no):
     """parse_statements 결과 → fnlttSinglAcntAll 형식 목록(store_raw 입력)"""
     out = []
@@ -212,7 +263,9 @@ def to_api_rows(stmts, rcept_no):
         d = stmts.get(sj)
         if not d:
             continue
+        fix = _dup_names(d["rows"]) if sj == "BS" else {}
         for i, (nm, c, p) in enumerate(d["rows"], 1):
+            nm = fix.get(i, nm)
             out.append({"sj_div": sj, "account_id": "-표준계정코드 미사용-", "account_nm": nm,
                         "thstrm_amount": c, "frmtrm_amount": p, "bfefrmtrm_amount": None, "ord": i, "rcept_no": rcept_no})
     return out

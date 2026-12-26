@@ -845,6 +845,8 @@ def main():
             print(f"    {chk} {k}: {n}", flush=True)
         for d, r in sorted(bad, key=lambda x: -x[0])[:40]:
             print(f"  {r[0]} {r[1]} {r[2]} {r[3]}: XBRL {r[4]/1e8:,.1f}억(감가 {(r[8] or 0)/1e8:,.1f}·무형 {(r[9] or 0)/1e8:,.1f}·사용권 {(r[10] or 0)/1e8:,.1f}) vs 주석표 {r[5]/1e8:,.1f}억[{r[6]}] [{r[7]}]", flush=True)
+    elif a.job == "rawdump" and a.type == "계정중복점검":     # 2026-12-26: 같은 이름 계정이 덮어써져 총차입금이 과소인 회사 집계(읽기 전용)
+        __import__("audit_fs").dup_scan(con)
     elif a.job == "rawdump" and a.type.startswith("AI판정"):   # 2026-11-09 사용자 '1번부터, 예산 50달러 이내': 의심 상각비 행을 Sonnet이 원문으로 판정(사이트 값 자동 변경 없음). 'AI판정25' = 25건
         import verify_ai as _va
         _n = a.type[len("AI판정"):]

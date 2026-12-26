@@ -54,11 +54,15 @@ def _think(model):
         return {"thinking": {"type": "between_tools"}} if "sonnet-5-5" in m else {}
     return {}
 
+def _sections(xml_text):
+    """절 본문 목록(안쪽 절부터). 정기보고서는 SECTION-1 'III. 재무에 관한 사항' 안에 재무제표 절이 들어 있어, 한 정규식으로 훑으면 바깥 절에 먹혀 재무상태표·현금흐름표 본문을 못 봤음(2026-12-26)"""
+    return [m.group(1) for lv in (3, 2, 1) for m in re.finditer(rf"<SECTION-{lv}\b[^>]*>(.*?)</SECTION-{lv}>", xml_text, flags=re.S | re.I)]
+
+
 def _bs_lines(xml_text, fs):
     """재무상태표 본문의 유형·사용권·투자부동산·무형자산 줄 — 사용권자산이 따로 표시되는지(= 유형자산에 안 들었는지) 가르는 근거 (2026-12-26)"""
     from business import _strip
-    for m in re.finditer(r"<SECTION-(\d)[^>]*>(.*?)</SECTION-\1>", xml_text, flags=re.S | re.I):
-        sec = m.group(2)
+    for sec in _sections(xml_text):
         t = re.search(r"<TITLE[^>]*>(.*?)</TITLE>", sec, flags=re.S | re.I)
         tt = _strip(t.group(1)).replace(" ", "") if t else ""
         if not re.search(r"재무제표|재무상태표", tt) or re.search(r"주석|기타|요약|작성", tt) or (("연결" in tt) != (fs == "CFS")):
@@ -143,8 +147,7 @@ def _render(secs, fs, xml_text):
     from business import _strip
     out = []
     # 현금흐름표 본문: 제목에 '현금흐름표'가 있고 '주석'은 없는 절
-    for m in re.finditer(r"<SECTION-(\d)[^>]*>(.*?)</SECTION-\1>", xml_text, flags=re.S | re.I):
-        sec = m.group(2)
+    for sec in _sections(xml_text):
         t = re.search(r"<TITLE[^>]*>(.*?)</TITLE>", sec, flags=re.S | re.I)
         tt = _strip(t.group(1)).replace(" ", "") if t else ""
         if "현금흐름표" not in tt or "주석" in tt or (("연결" in tt) != (fs == "CFS")):
