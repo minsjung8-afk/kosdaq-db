@@ -859,12 +859,19 @@ def main():
             # 12-26 시험: Sonnet 29/30 원문 일치, Haiku는 오답·해석 실패 다수 → Sonnet만. 'AI판정튐전체' = 판정만(값 변경 없음), 'AI판정튐적용' = 합계확인 행을 KPI에 반영
             if _n == "튐적용":
                 _va.apply_jump(con)
+            elif _n == "튐묶음":                          # 12-26: 재검산(0원) → 미해결 다시 묻기 → 빈칸 40건 시험 → 감사보고서 재무값 60건 대조. 사이트 값은 '튐적용' 전까지 그대로
+                _va.recheck_jump(con)
+                _va.run_rows(con, _va.redo_rows(con), "claude-sonnet-5-5", 6, "jump3")
+                _g = _va.gap_rows(con); _va.run_rows(con, _g[::max(1, len(_g) // 40)][:40], "claude-sonnet-5-5", 1.5, "gap1")
+                __import__("fs_check").run(con, n=60, usd=3)
             elif _n == "튐재검산":                        # 12-26: AI 0원 — 보류한 답을 현금흐름 조정 합계·재무상태표로 재검산(값 변경 없음)
                 _va.recheck_jump(con)
             elif _n.startswith("튐재질의"):               # 12-26: 합계 불일치·값 없음만 개선한 발췌로 다시 묻기('AI판정튐재질의20' = 20건 시험)
                 _rr = _va.redo_rows(con); _k = _n[len("튐재질의"):]
                 _va.run_rows(con, _rr[::max(1, len(_rr) // int(_k))][:int(_k)] if _k.isdigit() else _rr, "claude-sonnet-5-5", a.budget or 1, "jump3")
                 _va.merge_redo(con)
+            elif _n != "튐전체" and not _n[1:].isdigit():     # 모르는 이름이 전체 판정(유료)으로 흘러가던 것 차단(12-26)
+                print(f"[verify_ai] 모르는 작업 이름 {_n} — 아무것도 하지 않음", flush=True)
             else:
                 _va.run_rows(con, _va.jump_rows(con, int(_n[1:]) if _n[1:].isdigit() else None), "claude-sonnet-5-5", a.budget or 2.5, "jump2")
         elif _n == "점검":                                  # 대상 분포만(DART·AI 0)

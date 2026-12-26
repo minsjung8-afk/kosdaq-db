@@ -431,10 +431,29 @@ def redo_rows(con):
     return [r for r in jump_rows(con) if r[:4] in bad]
 
 
+def gap_rows(con, since="2025"):
+    """상각비가 비어 EBITDA가 없는 최근 보고서(매출 있음, 금융업·리츠·스팩 제외) — 상장사·정기보고서 제출사·감사보고서 비상장사 전부. 최신·큰 회사 순"""
+    import collections
+    rows = con.execute("""SELECT k.corp_code, k.bsns_year, k.reprt_code, k.fs_div, k.rcept_no, k.revenue, k.total_assets, c.market, c.corp_name, c.induty_code,
+                            (SELECT r.rcept_no FROM fin_raw r WHERE r.corp_code=k.corp_code AND r.bsns_year=k.bsns_year AND r.reprt_code=k.reprt_code AND r.fs_div=k.fs_div AND r.rcept_no NOT LIKE '%:%' LIMIT 1)
+                          FROM fin_kpi k JOIN company c USING(corp_code) WHERE k.bsns_year >= ? AND k.da IS NULL AND k.revenue > 0 AND c.delisted_dt IS NULL""", (since,)).fetchall()
+    out, st = [], collections.Counter()
+    for r in rows:
+        if str(r[9] or "")[:2] in ("64", "65", "66") or re.search(r"캐피탈|은행|카드|증권|보험|금융|스팩|기업인수목적|유동화|리츠|부동산투자회사", r[8] or ""):
+            continue
+        rn = r[4] if r[4] and ":" not in r[4] else r[10]
+        st[f"{r[7]} {r[1]} {r[2]} {'원문있음' if rn else '접수번호없음'}"] += 1
+        if rn:
+            out.append((r[0], r[1], r[2], r[3], 0.0, 0.0, rn, "빈칸", r[6] or 0))
+    print(f"[verify_ai] 상각비 빈칸 {sum(st.values()):,}칸 · {len({o[0] for o in out}):,}사 · {dict(sorted(st.items()))}", flush=True)
+    out.sort(key=lambda o: (o[1], _ORD.index(o[2]), o[8]), reverse=True)
+    return [o[:8] for o in out]
+
+
 def merge_redo(con):
     """다시 물은 답(jump3) 중 근거확인된 것만 jump2로"""
     n = con.execute("""INSERT OR REPLACE INTO ai_verify SELECT corp_code, bsns_year, reprt_code, fs_div, 'jump2', site_val, alt_val, ai_val, verdict, evidence, reason, comp, rcept_no, model, tin, tout, at
-                       FROM ai_verify WHERE field='jump3' AND reason LIKE '[합계확인] [근거확인]%' AND ai_val > 0""").rowcount
+                       FROM ai_verify WHERE field IN ('jump3', 'gap1') AND reason LIKE '[합계확인] [근거확인]%' AND ai_val > 0""").rowcount
     con.commit(); print(f"[verify_ai] 다시 물은 답 중 근거확인 {n}행 → 반영 후보", flush=True)
 
 
@@ -468,7 +487,7 @@ def run_rows(con, rows, model, usd, field):
             return r, None, "원문 발췌 없음", 0, 0
         period = f"{y}년 " + {"11011": "연간", "11012": "반기(1~6월 누적)", "11013": "1분기", "11014": "3분기(1~9월 누적)"}[rc]
         msg = client.messages.create(model=model, **_think(model), max_tokens=4000, messages=[{"role": "user", "content":     # 12-26 1차 시험: 900이면 답이 중간에 잘려 30건 중 20건이 응답오류
-              PROMPT.format(period=period, fs="연결" if fs == "CFS" else "별도", a=int(site), b=int(alt)) + ctx + "\n\n계산 과정은 쓰지 말고 위 형식의 JSON 하나만 출력하라. evidence는 200자 이내."}])
+              (PROMPT if site else re.sub(r"- 참고로 사이트 값.*\n", "", PROMPT)).format(period=period, fs="연결" if fs == "CFS" else "별도", a=int(site), b=int(alt)) + ctx + "\n\n계산 과정은 쓰지 말고 위 형식의 JSON 하나만 출력하라. evidence는 200자 이내."}])
         st["tin"] += msg.usage.input_tokens; st["tout"] += msg.usage.output_tokens
         out = "".join(getattr(b, "text", "") for b in msg.content)
         try:
