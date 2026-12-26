@@ -282,6 +282,49 @@ def jump_rows(con, n=None):
     return out
 
 
+def _sum_ok(js, ctx):
+    """12-26 30건 원문 대조(29건 일치): 틀린 1건(HL D&I 반기)은 구성항목 합 89.8억 ≠ 합계 144.3억 → 합이 맞고 각 숫자가 원문 발췌에 있을 때만 반영 후보.
+    (_grounded의 '현금흐름 조정과 일치' 조건은 현대리바트처럼 현금흐름 주석에 사용권 상각이 빠진 회사에서 맞는 답을 버려 쓰지 않음)"""
+    try:
+        comp = {k: float(v) for k, v in (js.get("components") or {}).items() if v not in (None, "", 0)}
+        tot = float(js.get("da_won"))
+    except Exception:  # noqa
+        return False
+    if not comp or tot <= 0 or abs(sum(comp.values()) - tot) > tot * 0.005:
+        return False
+    hit = [_has_num(ctx, v) for v in comp.values()]
+    return sum(v for v, h in zip(comp.values(), hit) if h) >= tot * 0.6      # 유형 = 변동표 합계 − 사용권처럼 빼서 만든 항목은 원문에 그대로 없을 수 있음
+
+
+def apply_jump(con, field="jump2"):
+    """판정이 '[합계확인]'인 행을 field='da_ok'로 옮기고 KPI 재계산(오래된 기간부터) — financials.build_kpi가 da_ok를 읽음"""
+    from financials import build_kpi
+    rows = con.execute("SELECT * FROM ai_verify WHERE field=? AND reason LIKE '[합계확인]%' AND ai_val > 0", (field,)).fetchall()
+    before = {(r[0], r[1], r[2], r[3]): r[4] for r in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div, da FROM fin_kpi")}
+    cum = {}
+    for r in rows:
+        cum.setdefault((r[0], r[3], r[1]), {})[_ORD.index(r[2])] = r[7]
+    skip = 0
+    for r in rows:
+        m = cum[(r[0], r[3], r[1])]; i = _ORD.index(r[2])
+        if any((j < i and v > r[7] * 1.02) or (j > i and v < r[7] * 0.98) for j, v in m.items()):      # 같은 해 누적이 줄어드는 판정은 어느 한쪽이 틀린 것 → 둘 다 보류
+            skip += 1; continue
+        con.execute("INSERT OR REPLACE INTO ai_verify VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (*tuple(r)[:4], "da_ok", *tuple(r)[5:]))
+    con.commit()
+    nm = {r[0]: r[1] for r in con.execute("SELECT corp_code, corp_name FROM company")}
+    keys = sorted({(r[1], _ORD.index(r[2]), r[0]) for r in rows})
+    for y, i, cc in keys:
+        build_kpi(con, cc, y, _ORD[i])
+    con.commit()
+    n = 0
+    for r in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div, da FROM fin_kpi WHERE da_src='da_ai_verify:원문'").fetchall():
+        b = before.get(tuple(r)[:4])
+        if b is None or abs(b - r[4]) > abs(r[4]) * 0.005:
+            n += 1
+            print(f"  [AI정정] {nm.get(r[0], r[0])} {r[1]} {r[2]} {r[3]}: {'-' if b is None else f'{b/1e8:,.1f}'} → {r[4]/1e8:,.1f}억", flush=True)
+    print(f"[verify_ai] 반영 후보 {len(rows)}행 · 누적 역전 보류 {skip}행 · 값이 바뀐 {n}행 · 남은 튀는 분기 {len(jump_quarters(con))}칸", flush=True)
+
+
 def run_rows(con, rows, model, usd, field):
     """지정한 보고서 행을 model로 판정 — ai_verify에 field('jump:모델')로만 기록해 사이트 값(field='da'만 사용)에는 영향 없음. usd = 이번 실행 상한"""
     import anthropic
@@ -318,6 +361,7 @@ def run_rows(con, rows, model, usd, field):
         try:
             js = _parse_json(out)
             js["_grounded"] = _grounded(js, ctx)
+            js["_sum"] = _sum_ok(js, ctx)
         except Exception:  # noqa
             js = None
             print(f"[verify_ai] 응답 해석 실패({msg.stop_reason}, 출력 {msg.usage.output_tokens}): ...{out[-160:]!r}", flush=True)
@@ -341,13 +385,13 @@ def run_rows(con, rows, model, usd, field):
                 v = None
             g = bool(js.get("_grounded"))
             con.execute("INSERT OR REPLACE INTO ai_verify VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (*r[:4], field, r[4], r[5], v, js.get("verdict") or "응답오류", str(js.get("evidence") or raw), ("[근거확인v2] " if g else "[근거불일치] ") + str(js.get("reason") or ""),
+                        (*r[:4], field, r[4], r[5], v, js.get("verdict") or "응답오류", str(js.get("evidence") or raw), ("[합계확인] " if js.get("_sum") else "[합계불일치] ") + str(js.get("reason") or ""),
                          json.dumps(js.get("components"), ensure_ascii=False), r[6], model, tin, tout, now()))
             con.commit()
             n += 1
             ok = v is not None and abs(v - r[4]) <= abs(r[4]) * 0.02
             same += ok; diff += v is not None and not ok
-            print(f"  [{'같음' if ok else 'AI값없음' if v is None else '다름'}|{'근거O' if g else '근거X'}] {nm.get(r[0], r[0])} {r[1]} {r[2]} {r[3]} {r[6]} 사이트 {r[4]/1e8:,.1f}[{r[7]}] · AI {'-' if v is None else f'{v/1e8:,.1f}'} · {js.get('source')} · {json.dumps(js.get('components'), ensure_ascii=False)}", flush=True)
+            print(f"  [{'같음' if ok else 'AI값없음' if v is None else '다름'}|{'합계O' if js.get('_sum') else '합계X'}|{'근거O' if g else '근거X'}] {nm.get(r[0], r[0])} {r[1]} {r[2]} {r[3]} {r[6]} 사이트 {r[4]/1e8:,.1f}[{r[7]}] · AI {'-' if v is None else f'{v/1e8:,.1f}'} · {js.get('source')} · {json.dumps(js.get('components'), ensure_ascii=False)}", flush=True)
     con.execute("INSERT INTO ai_verify_spend VALUES (?, ?, ?)", (now(), cost(), f"{field} {n}건")); con.commit()
     print(f"[verify_ai] {model} {n}건 · 사이트와 같음 {same} · 다름 {diff} · 값없음 {n - same - diff} · 입력 {st['tin']:,} / 출력 {st['tout']:,} · 이번 ${cost():.3f}", flush=True)
     return n
