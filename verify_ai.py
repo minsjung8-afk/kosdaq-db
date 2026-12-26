@@ -425,6 +425,7 @@ def apply_jump(con, field="jump2"):
     n0 = len(rows)
     rows = [r for r in rows if (r[12], r[3]) in keep or "[근거확인]" in (r[10] or "")]
     rows = _scale_guard(con, rows)
+    prev = {tuple(r) for r in con.execute("SELECT bsns_year, reprt_code, corp_code FROM ai_verify WHERE field='da_ok'")}   # 이번에 빠진 칸도 KPI를 다시 계산해 옛 값이 남지 않게(12-27)
     con.execute("DELETE FROM ai_verify WHERE field='da_ok'")
     print(f"[verify_ai] 합계확인 {n0}행 중 근거확인 {len(rows)}행만 반영 대상", flush=True)
     before = {(r[0], r[1], r[2], r[3]): r[4] for r in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div, da FROM fin_kpi")}
@@ -439,7 +440,7 @@ def apply_jump(con, field="jump2"):
         con.execute("INSERT OR REPLACE INTO ai_verify VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (*tuple(r)[:4], "da_ok", *tuple(r)[5:]))
     con.commit()
     nm = {r[0]: r[1] for r in con.execute("SELECT corp_code, corp_name FROM company")}
-    keys = sorted({(r[1], _ORD.index(r[2]), r[0]) for r in rows})
+    keys = sorted({(r[1], _ORD.index(r[2]), r[0]) for r in rows} | {(y, _ORD.index(rc), cc) for y, rc, cc in prev})
     for y, i, cc in keys:
         build_kpi(con, cc, y, _ORD[i])
     con.commit()
