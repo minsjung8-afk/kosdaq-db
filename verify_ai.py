@@ -390,13 +390,13 @@ def _sum_ok(js, ctx):
 
 def _scale_guard(con, rows):
     """단위 오독(천원 표를 원으로 읽어 1/1,000) 차단 — 2026-12-26 아이패밀리에스씨 0.0억·프레스티지바이오파마. 원문에 숫자가 있는지만 보는 검증은 단위를 못 가름.
-    ① 가장 큰 구성항목이 1천만원 미만인데 그 보고서 매출이 50억 이상 ② 월평균이 같은 회사·같은 기준 다른 기간(AI 판정 제외) 중앙값의 1/20 미만 또는 20배 초과 → 반영하지 않음"""
+    ① 가장 큰 구성항목이 1천만원 미만인데 그 보고서 매출이 50억 이상(또는 자산 500억 이상) ② 월평균이 같은 회사·같은 기준 다른 기간(AI 판정 제외) 중앙값의 1/20 미만 또는 20배 초과 → 반영하지 않음"""
     from statistics import median
     mon = {"11013": 3, "11012": 6, "11014": 9, "11011": 12}
     nm = {r[0]: r[1] for r in con.execute("SELECT corp_code, corp_name FROM company")}
     aik = {tuple(r)[:4] for r in rows}
     base, rev = {}, {}
-    for cc, y, rc, fs, da, rv in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div, da, revenue FROM fin_kpi WHERE bsns_year >= '2022'"):
+    for cc, y, rc, fs, da, rv in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div, da, MAX(COALESCE(revenue,0), COALESCE(total_assets,0)/10) FROM fin_kpi WHERE bsns_year >= '2022'"):
         rev[(cc, y, rc, fs)] = rv
         if da and da > 0 and (cc, y, rc, fs) not in aik:
             base.setdefault((cc, fs), []).append(da / mon[rc])
