@@ -615,6 +615,7 @@ def main():
                  ("biz", lambda: business.run((lambda _d, _a: [c for c in ccs if c not in _d and c not in _a])(done("business"), audit_only(con)), a.year - 1)),   # 감사보고서만 내는 비상장사는 사업보고서가 없어 매일 헛조회 → 제외(2026-10-25)
                  ("summarize", lambda: (__import__("summarize").run_all(None, model="haiku55", force=False),
                                         __import__("summarize").run_unlisted(None, model="haiku55", force=False))),   # 2026-12-06 haiku-5-5로 고정(4-5 대비 1/10 비용, 2,924사 재생성 검증). 새로 받은 사업보고서만 요약 + 사업보고서 없는 비상장사(감사보고서·신평서 기반)
+                 ("sum_fix1226", lambda: __import__("summarize").fix_1226(con)),   # 2026-12-26 1회성: 재무값이 정정된 비상장사 요약 재생성(Haiku, 상한 $5)
                  ("audit_fix", lambda: [business.fetch_audit_opinion(con, c, str(a.year - 1)) for c in (done("business") - done("audit_opinion"))]),   # 복구로 비워진 감사의견 보강(1콜/사)
                  ("review", lambda: business.run_review(con)),   # 최근 분기·반기 검토의견(미조회분만, 2026-10-26)
                  ("rating_delta", lambda: __import__("fss_rating").run_delta(con=con, days=7)),   # 2026-11-13 사용자 '등급도 잘 모니터링': 주말·아침 실패에도 빠지지 않게 야간(매일)에도 최근 7일 금감원 목록 재확인(DART 호출 없음)

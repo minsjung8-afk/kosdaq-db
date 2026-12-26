@@ -674,6 +674,31 @@ def run_unlisted(corp_codes=None, model="haiku", force=False, workers=6, guard="
     print(f"[summarize_unlisted] 완료 {n}/{len(todo)} · 실패 {fail} · 미호출 {skipped} · {_usage_line(mid)}", flush=True)
 
 
+def fix_1226(con, budget=5):
+    """1회성(2026-12-26): 총차입금 과소(동일 계정명)·손실 부호 정정으로 재무값이 바뀐 비상장사의 요약·심사 포인트를 고친 값으로 다시 생성.
+    대상 = 최근 2개년 감사보고서 출처 재무에 ① '유동X'·'비유동X' 차입계정 쌍 또는 ② 손실 전용 이름(영업손실·당기순손실)이 있고, 요약이 12-27 전에 만들어진 회사"""
+    con.execute("CREATE TABLE IF NOT EXISTS fix_done (name TEXT PRIMARY KEY, at TEXT)")
+    if con.execute("SELECT 1 FROM fix_done WHERE name='sum_1226'").fetchone():
+        return
+    t = {r[0] for r in con.execute("""SELECT DISTINCT a.corp_code FROM fin_raw a JOIN fin_raw b ON b.corp_code=a.corp_code AND b.bsns_year=a.bsns_year AND b.reprt_code=a.reprt_code AND b.fs_div=a.fs_div
+             AND b.sj_div='BS' AND b.account_id=a.account_id AND b.account_nm='비'||a.account_nm
+             WHERE a.sj_div='BS' AND a.account_id='-표준계정코드 미사용-' AND a.bsns_year>='2024' AND a.account_nm IN
+             ('유동차입금','유동사채','유동리스부채','유동차입부채','유동차입금및사채','유동금융리스부채','유동전환사채','유동금융부채')""")}
+    n1 = len(t)
+    t |= {r[0] for r in con.execute("""SELECT DISTINCT corp_code FROM fin_raw WHERE sj_div IN ('IS','CIS') AND account_id='-표준계정코드 미사용-' AND bsns_year>='2024'
+             AND account_nm IN ('영업손실','당기순손실') AND thstrm_amount<0 AND rcept_no NOT LIKE '%:전기'""")}
+    have = {r[0] for r in con.execute("SELECT corp_code FROM business WHERE summary_json IS NOT NULL AND COALESCE(summarized_at,'') < '2026-12-27'")}
+    t &= have
+    print(f"[fix_1226] 요약 재생성 대상 {len(t)}사 (차입계정 쌍 {n1}사 포함 합집합, 요약 있는 회사만)", flush=True)
+    if t:
+        run_unlisted(t, model="haiku55", force=True, budget=budget)
+        import review_points
+        rp = {r[0] for r in con.execute("SELECT corp_code FROM review_points")} & t
+        if rp:
+            review_points.run(rp, model="haiku55", force=True, budget=2, con=con)
+    con.execute("INSERT OR REPLACE INTO fix_done VALUES ('sum_1226', ?)", (now(),)); con.commit()
+
+
 # ---------------------------------------------------------------------------
 # 금액 단위 오류 요약 재생성(2026-10-30 사용자 승인): 사이트 빌드의 단위 검증(unit_check)에 걸린 회사만 다시 요약 — 억원 환산 지시 + 재무 요약 대조
 UNIT_GUARD = """
