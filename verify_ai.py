@@ -311,8 +311,8 @@ def run_rows(con, rows, model, usd, field):
         if len(ctx) < 50:
             return r, None, "원문 발췌 없음", 0, 0
         period = f"{y}년 " + {"11011": "연간", "11012": "반기(1~6월 누적)", "11013": "1분기", "11014": "3분기(1~9월 누적)"}[rc]
-        msg = client.messages.create(model=model, **_think(model), max_tokens=900, messages=[{"role": "user", "content":
-              PROMPT.format(period=period, fs="연결" if fs == "CFS" else "별도", a=int(site), b=int(alt)) + ctx}])
+        msg = client.messages.create(model=model, **_think(model), max_tokens=4000, messages=[{"role": "user", "content":     # 12-26 1차 시험: 900이면 답이 중간에 잘려 30건 중 20건이 응답오류
+              PROMPT.format(period=period, fs="연결" if fs == "CFS" else "별도", a=int(site), b=int(alt)) + ctx + "\n\n계산 과정은 쓰지 말고 위 형식의 JSON 하나만 출력하라. evidence는 200자 이내."}])
         st["tin"] += msg.usage.input_tokens; st["tout"] += msg.usage.output_tokens
         out = "".join(getattr(b, "text", "") for b in msg.content)
         try:
@@ -320,6 +320,7 @@ def run_rows(con, rows, model, usd, field):
             js["_grounded"] = _grounded(js, ctx)
         except Exception:  # noqa
             js = None
+            print(f"[verify_ai] 응답 해석 실패({msg.stop_reason}, 출력 {msg.usage.output_tokens}): ...{out[-160:]!r}", flush=True)
         return r, js, out[:300], msg.usage.input_tokens, msg.usage.output_tokens
 
     nm = {r[0]: r[1] for r in con.execute("SELECT corp_code, corp_name FROM company")}
