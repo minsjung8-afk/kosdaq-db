@@ -221,6 +221,140 @@ def _cached_secs(con):
     return out
 
 
+_ORD = ["11013", "11012", "11014", "11011"]
+
+
+def jump_quarters(con):
+    """상장사 최근 4개 분기 중 분기 상각비가 다른 분기 중앙값의 2.5배 초과·40% 미만(차이 10억↑)인 칸 → [(차이, cc, fs, 연도, q순번, 분기값, 중앙값)] 큰 순 (2026-12-26)"""
+    import collections
+    from statistics import median_high
+    cum = collections.defaultdict(dict)
+    for cc, fs, y, rc, da, rev in con.execute("""SELECT k.corp_code, k.fs_div, k.bsns_year, k.reprt_code, k.da, k.revenue FROM fin_kpi k JOIN company c USING(corp_code)
+                                                 WHERE c.market IN ('KOSPI','KOSDAQ','KONEX') AND k.bsns_year >= '2023'"""):
+        cum[(cc, fs)][(int(y), _ORD.index(rc))] = (da, rev)
+    out = []
+    for (cc, fs), m in cum.items():
+        qs = []
+        for (y, i) in sorted(m)[-9:]:
+            da, rev = m[(y, i)]
+            pv = (0.0, 0.0) if i == 0 else m.get((y, i - 1), (None, None))
+            bad = da is None or pv[0] is None or (rev and pv[1] and rev < pv[1] * 0.98)
+            qs.append((y, i, None if bad else da - pv[0]))
+        qs = qs[-8:]
+        for k, (y, i, v) in enumerate(qs):
+            o = [z[2] for j, z in enumerate(qs) if j != k and z[2] is not None]
+            if k < len(qs) - 4 or v is None or len(o) < 3:
+                continue
+            md = median_high(o)
+            if (v > md * 2.5 or v < md * 0.4) and abs(v - md) > 1e9:
+                out.append((abs(v - md), cc, fs, y, i, v, md))
+    return sorted(out, reverse=True)
+
+
+def jump_rows(con, n=None):
+    """튀는 분기 → 판정할 보고서 행(그 분기 누적 + 직전 누적). n: 보고서 n건이 될 때까지 차이 큰 순 목록에서 고르게 뽑음. 원문확인값·정답표·전기 열 유래는 제외"""
+    q = jump_quarters(con)
+    info = {(r[0], r[1], r[2], r[3]): r[4:] for r in con.execute("""SELECT k.corp_code, k.bsns_year, k.reprt_code, k.fs_div, k.da, d.da, k.rcept_no, k.da_src, d.rcept_no
+              FROM fin_kpi k LEFT JOIN da_direct d USING(corp_code, bsns_year, reprt_code, fs_div) WHERE k.bsns_year >= '2024' AND k.da IS NOT NULL""")}
+    def rows_of(c):
+        _, cc, fs, y, i, _v, _m = c
+        out = []
+        for j in ([i, i - 1] if i else [0]):
+            k = (cc, str(y), _ORD[j], fs)
+            x = info.get(k)
+            if not x or "원문확인" in (x[3] or ""):
+                continue
+            rn = next((z for z in (x[2], x[4]) if z and ":" not in z), None)
+            if rn:
+                out.append((*k, x[0], x[1] or x[0], rn, x[3]))
+        return out
+    cand = [(c, rows_of(c)) for c in q]
+    cand = [(c, r) for c, r in cand if r]
+    print(f"[verify_ai] 튀는 분기 {len(q)}칸 · 판정 가능한 칸 {len(cand)} · 보고서 {len({x[:4] for _, r in cand for x in r})}건", flush=True)
+    if n:
+        step = max(1, len(cand) // max(1, n // 2))
+        cand = cand[::step]
+    seen, out = set(), []
+    for _, r in cand:
+        for x in r:
+            if x[:4] not in seen and (not n or len(out) < n):
+                seen.add(x[:4]); out.append(x)
+    return out
+
+
+def run_rows(con, rows, model, usd, field):
+    """지정한 보고서 행을 model로 판정 — ai_verify에 field('jump:모델')로만 기록해 사이트 값(field='da'만 사용)에는 영향 없음. usd = 이번 실행 상한"""
+    import anthropic
+    from concurrent.futures import ThreadPoolExecutor
+    from business import fetch_document_xml
+    from notes_v2 import extract_notes_v2
+    from summarize import _parse_json
+    targets(con, 1)                                        # ai_verify 표 보장
+    _spent(con)
+    pi, po = {"claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.1, 0.5)}[model]
+    client = anthropic.Anthropic()
+    st = {"tin": 0, "tout": 0}
+    done = {tuple(r) for r in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div FROM ai_verify WHERE field=? AND verdict<>'응답오류'", (field,))}
+    rows = [r for r in rows if r[:4] not in done]
+    cost = lambda: st["tin"] / 1e6 * pi + st["tout"] / 1e6 * po
+
+    def one(r):
+        cc, y, rc, fs, site, alt, rn, src = r
+        if cost() >= usd:
+            return None
+        if (rn, fs) not in _CTX:
+            xml = fetch_document_xml(rn)
+            secs = extract_notes_v2(xml)
+            for f in ("CFS", "OFS"):
+                _CTX[(rn, f)] = _render(secs, f, xml)
+        ctx = _CTX[(rn, fs)]
+        if len(ctx) < 50:
+            return r, None, "원문 발췌 없음", 0, 0
+        period = f"{y}년 " + {"11011": "연간", "11012": "반기(1~6월 누적)", "11013": "1분기", "11014": "3분기(1~9월 누적)"}[rc]
+        msg = client.messages.create(model=model, **_think(model), max_tokens=900, messages=[{"role": "user", "content":
+              PROMPT.format(period=period, fs="연결" if fs == "CFS" else "별도", a=int(site), b=int(alt)) + ctx}])
+        st["tin"] += msg.usage.input_tokens; st["tout"] += msg.usage.output_tokens
+        out = "".join(getattr(b, "text", "") for b in msg.content)
+        try:
+            js = _parse_json(out)
+            js["_grounded"] = _grounded(js, ctx)
+        except Exception:  # noqa
+            js = None
+        return r, js, out[:300], msg.usage.input_tokens, msg.usage.output_tokens
+
+    nm = {r[0]: r[1] for r in con.execute("SELECT corp_code, corp_name FROM company")}
+    n = same = diff = 0
+    with ThreadPoolExecutor(4) as ex:
+        for f in [ex.submit(one, r) for r in rows]:
+            try:
+                x = f.result()
+            except Exception as e:  # noqa
+                print(f"[verify_ai] 실패: {str(e)[:200]}", flush=True); continue
+            if not x:
+                continue
+            r, js, raw, tin, tout = x
+            js = js or {}
+            try:
+                v = float(js.get("da_won"))
+            except (TypeError, ValueError):
+                v = None
+            g = bool(js.get("_grounded"))
+            con.execute("INSERT OR REPLACE INTO ai_verify VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (*r[:4], field, r[4], r[5], v, js.get("verdict") or "응답오류", str(js.get("evidence") or raw), ("[근거확인v2] " if g else "[근거불일치] ") + str(js.get("reason") or ""),
+                         json.dumps(js.get("components"), ensure_ascii=False), r[6], model, tin, tout, now()))
+            con.commit()
+            n += 1
+            ok = v is not None and abs(v - r[4]) <= abs(r[4]) * 0.02
+            same += ok; diff += v is not None and not ok
+            print(f"  [{'같음' if ok else 'AI값없음' if v is None else '다름'}|{'근거O' if g else '근거X'}] {nm.get(r[0], r[0])} {r[1]} {r[2]} {r[3]} {r[6]} 사이트 {r[4]/1e8:,.1f}[{r[7]}] · AI {'-' if v is None else f'{v/1e8:,.1f}'} · {js.get('source')} · {json.dumps(js.get('components'), ensure_ascii=False)}", flush=True)
+    con.execute("INSERT INTO ai_verify_spend VALUES (?, ?, ?)", (now(), cost(), f"{field} {n}건")); con.commit()
+    print(f"[verify_ai] {model} {n}건 · 사이트와 같음 {same} · 다름 {diff} · 값없음 {n - same - diff} · 입력 {st['tin']:,} / 출력 {st['tout']:,} · 이번 ${cost():.3f}", flush=True)
+    return n
+
+
+_CTX = {}
+
+
 def run(con=None, limit=25, workers=4, min_gap=0.05, since="2025", kinds=("11011", "11012", "11014"), cache_only=False, rejudge=False, max_ratio=None):
     import anthropic
     from concurrent.futures import ThreadPoolExecutor
