@@ -388,6 +388,32 @@ def _sum_ok(js, ctx):
     return sum(v for v, h in zip(comp.values(), hit) if h) >= tot * 0.6      # 유형 = 변동표 합계 − 사용권처럼 빼서 만든 항목은 원문에 그대로 없을 수 있음
 
 
+def _scale_guard(con, rows):
+    """단위 오독(천원 표를 원으로 읽어 1/1,000) 차단 — 2026-12-26 아이패밀리에스씨 0.0억·프레스티지바이오파마. 원문에 숫자가 있는지만 보는 검증은 단위를 못 가름.
+    ① 가장 큰 구성항목이 1천만원 미만인데 그 보고서 매출이 50억 이상 ② 월평균이 같은 회사·같은 기준 다른 기간(AI 판정 제외) 중앙값의 1/20 미만 또는 20배 초과 → 반영하지 않음"""
+    from statistics import median
+    mon = {"11013": 3, "11012": 6, "11014": 9, "11011": 12}
+    nm = {r[0]: r[1] for r in con.execute("SELECT corp_code, corp_name FROM company")}
+    aik = {tuple(r)[:4] for r in rows}
+    base, rev = {}, {}
+    for cc, y, rc, fs, da, rv in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div, da, revenue FROM fin_kpi WHERE bsns_year >= '2022'"):
+        rev[(cc, y, rc, fs)] = rv
+        if da and da > 0 and (cc, y, rc, fs) not in aik:
+            base.setdefault((cc, fs), []).append(da / mon[rc])
+    out = []
+    for r in rows:
+        k = tuple(r)[:4]; v = r[7]
+        comp = [float(x) for x in (json.loads(r[11] or "{}") or {}).values() if x not in (None, "", 0)]
+        b = base.get((k[0], k[3])); q = v / mon[k[2]] / median(b) if b else None
+        why = "단위 의심(1천만원 미만)" if comp and max(comp) < 1e7 and (rev.get(k) or 0) >= 5e9 else f"다른 기간 월평균의 {q:.3g}배" if q is not None and (q < 0.05 or q > 20) else None
+        if why:
+            print(f"  [보류-단위] {nm.get(k[0])} {k[1]} {k[2]} {k[3]} AI {v/1e8:,.2f}억 · {why}", flush=True)
+        else:
+            out.append(r)
+    print(f"[verify_ai] 단위·규모 방어로 보류 {len(rows) - len(out)}행", flush=True)
+    return out
+
+
 def apply_jump(con, field="jump2"):
     """판정이 '[합계확인]'인 행을 field='da_ok'로 옮기고 KPI 재계산(오래된 기간부터) — financials.build_kpi가 da_ok를 읽음"""
     from financials import build_kpi
@@ -398,6 +424,7 @@ def apply_jump(con, field="jump2"):
     keep = {tuple(k) for k in json.load(open(kp, encoding="utf-8"))} if os.path.exists(kp) else set()
     n0 = len(rows)
     rows = [r for r in rows if (r[12], r[3]) in keep or "[근거확인]" in (r[10] or "")]
+    rows = _scale_guard(con, rows)
     con.execute("DELETE FROM ai_verify WHERE field='da_ok'")
     print(f"[verify_ai] 합계확인 {n0}행 중 근거확인 {len(rows)}행만 반영 대상", flush=True)
     before = {(r[0], r[1], r[2], r[3]): r[4] for r in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div, da FROM fin_kpi")}
