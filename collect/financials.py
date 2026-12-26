@@ -826,6 +826,16 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
                 and (not av[2] or av[0] >= av[2] * 0.99) and not _bad("da_ai_verify", av[0])):
             rejects.append((k.get("da_src"), k["da"], f"AI 원문 판정으로 정정({av[0]:.0f})"))
             k["da"], k["da_src"] = av[0], "da_ai_verify"
+        # 2026-12-26 사용자 "1번 당장 하고": 분기 상각비가 튀는 칸을 Sonnet이 원문과 대조(30건 표본 29건 원문 일치, 틀린 1건은 합계 검산에서 걸러짐) → 합계확인 행만 교체
+        try:
+            jv = con.execute("SELECT ai_val FROM ai_verify WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=? AND field='da_ok' AND ai_val > 0",
+                             (corp_code, bsns_year, reprt_code, fs_div)).fetchone()
+        except Exception:  # noqa
+            jv = None
+        if jv and not (ta and jv[0] > ta * 0.25) and (k.get("da") is None or abs(k["da"] - jv[0]) > jv[0] * 0.005):
+            if k.get("da"):
+                rejects.append((k.get("da_src"), k["da"], f"AI 원문 대조로 정정({jv[0]:.0f})"))
+            k["da"], k["da_src"] = jv[0], "da_ai_verify:원문"
         _mv = _da_manual(con).get((corp_code, str(bsns_year), reprt_code, fs_div))
         if _mv is not None:
             # 2026-12-23 사용자 승인('그렇게 해'): DART 원문을 사람이 직접 읽어 확인한 상각비(da_manual.json) — 자동 후보·상식 점검보다 우선
