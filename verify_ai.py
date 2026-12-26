@@ -24,6 +24,8 @@ PROMPT = """당신은 회계 감사인이다. 아래는 한 회사 {period} {fs}
 규칙:
 - 주어진 원문 숫자만 쓴다. 추측·외부 지식 금지. 전기(비교기간) 열·3개월 열을 쓰지 않는다.
 - 같은 금액이 여러 표에 중복될 수 있다(예: 사용권자산이 유형자산 변동표의 한 종류로 이미 포함). 이중으로 더하지 않는다.
+- [재무상태표 본문]에 사용권자산 줄이 따로 없고 유형자산만 있으면 유형자산 변동표의 감가상각비에 사용권 상각이 이미 들어 있을 수 있다. 현금흐름 조정 표의 감가상각비가 유형 변동표 합계와 같으면 사용권을 따로 더하지 않는다.
+- 현금흐름 조정 표가 있으면 네 항목 합계가 그 표의 상각 항목 합계와 맞는지 확인하고, 다르면 reason에 이유를 적는다.
 - 대손상각비·손상차손·처분손실·사채할인발행차금 상각·이자비용은 제외.
 - 표의 단위(원·천원·백만원)를 확인해 원 단위로 환산한다.
 - 사용권자산(리스) 상각비가 원문 어디에든(표의 '상각' 열, 문장) 있으면 반드시 포함한다. 리스 주석·사용권자산 변동표가 있는데 이 기간 사용권 상각비를 찾지 못하면 da_won을 null, verdict를 '판단불가'로 한다.
@@ -51,6 +53,90 @@ def _think(model):
     if "sonnet-5-5" in m or "opus-4-8" in m:
         return {"thinking": {"type": "between_tools"}} if "sonnet-5-5" in m else {}
     return {}
+
+def _bs_lines(xml_text, fs):
+    """재무상태표 본문의 유형·사용권·투자부동산·무형자산 줄 — 사용권자산이 따로 표시되는지(= 유형자산에 안 들었는지) 가르는 근거 (2026-12-26)"""
+    from business import _strip
+    for m in re.finditer(r"<SECTION-(\d)[^>]*>(.*?)</SECTION-\1>", xml_text, flags=re.S | re.I):
+        sec = m.group(2)
+        t = re.search(r"<TITLE[^>]*>(.*?)</TITLE>", sec, flags=re.S | re.I)
+        tt = _strip(t.group(1)).replace(" ", "") if t else ""
+        if not re.search(r"재무제표|재무상태표", tt) or re.search(r"주석|기타|요약|작성", tt) or (("연결" in tt) != (fs == "CFS")):
+            continue
+        out = []
+        for ln in _strip(sec).splitlines():
+            lab = re.sub(r"[\s\d().,ⅠⅡⅢⅣⅤ가-하]{0,4}(?=유형자산|사용권자산|투자부동산|무형자산)", "", ln.strip(), count=1)
+            if re.search(r"사용권", ln.split("|")[0]) and not re.search(r"취득|처분|상각|손상|증가|감소|부채", ln.split("|")[0]) and re.search(r"\d{1,3}(,\d{3})+", ln):
+                out.append(ln.strip()[:160]); continue            # '리스사용권자산'·'기타비유동자산(사용권…)'처럼 이름이 달라도 별도 표시로 봄
+            if re.match(r"(유형자산|사용권자산|투자부동산|무형자산)", lab) and not re.search(r"취득|처분|상각|손상|증가|감소|이익|손실", lab[:24]) and re.search(r"\d{1,3}(,\d{3})+", ln):
+                out.append(ln.strip()[:160])
+            if len(out) >= 6:
+                break
+        if out:
+            return out
+    return []
+
+
+def _rou_place(xml_text, fs, ctx):
+    """사용권자산이 재무상태표에 '별도'로 있으면 'sep', 유형자산에 '포함'이면 'in', 모르면 None"""
+    bs = _bs_lines(xml_text, fs)
+    if not any("유형자산" in x for x in bs):
+        return None
+    if any("사용권" in x for x in bs):
+        return "sep"
+    return "in"
+
+
+def _resolve(comp, cf, place):
+    """구성항목 합과 현금흐름 조정 합계(cf)를 맞춰 확정값을 정함 → (값, 근거) 또는 (None, 이유)
+    - 합 = cf → 그대로
+    - 합 − 사용권 = cf: 재무상태표에 사용권자산이 따로 있으면 cf가 사용권을 빠뜨린 것(현대리바트) → 합, 유형자산에 포함이면 이중계상(대한제분·KTcs) → 합 − 사용권"""
+    comp = {k: float(v) for k, v in (comp or {}).items() if v not in (None, "", 0)}
+    tot = sum(comp.values()); rou = comp.get("사용권", 0.0)
+    if not tot or not cf:
+        return None, "현금흐름 조정 표 없음"
+    near = lambda a, b: abs(a - b) <= max(1e6, b * 0.005)
+    if near(tot, cf):
+        return tot, "합계 = 현금흐름 조정"
+    if rou and near(tot - rou, cf):
+        if place == "in":
+            return tot - rou, "사용권 상각이 유형자산에 이미 포함(재무상태표에 사용권자산 줄 없음)"
+        if place == "sep":
+            return tot, "현금흐름 조정에 사용권 상각 누락(재무상태표에 사용권자산 별도)"
+        return None, "사용권 포함 여부 불명"
+    return None, f"현금흐름 조정 {cf/1e8:,.1f}억과 불일치"
+
+
+def recheck_jump(con, field="jump2"):
+    """합계만 맞고 근거확인이 안 된 AI 답을 원문의 현금흐름 조정 합계·재무상태표로 다시 검산(AI 0원, DART 원문만). 확정된 행은 reason에 [근거확인] 표시 → apply_jump 대상"""
+    from business import fetch_document_xml
+    from notes_v2 import extract_notes_v2
+    kp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "da_ok_keys.json")
+    keep = {tuple(k) for k in json.load(open(kp, encoding="utf-8"))} if os.path.exists(kp) else set()
+    rows = [r for r in con.execute("SELECT * FROM ai_verify WHERE field=? AND reason LIKE '[합계확인]%' AND ai_val > 0 ORDER BY rcept_no", (field,)).fetchall()
+            if (r[12], r[3]) not in keep and "[근거확인]" not in (r[10] or "")]
+    nm = {r[0]: r[1] for r in con.execute("SELECT corp_code, corp_name FROM company")}
+    print(f"[verify_ai] 재검산 대상 {len(rows)}행 · 보고서 {len({r[12] for r in rows})}건", flush=True)
+    cache, st = {}, {}
+    for r in rows:
+        rn, fs = r[12], r[3]
+        try:
+            if rn not in cache:
+                cache.clear()
+                xml = fetch_document_xml(rn); cache[rn] = (xml, extract_notes_v2(xml))
+            xml, secs = cache[rn]
+        except Exception as e:  # noqa
+            print(f"  [원문실패] {nm.get(r[0], r[0])} {rn}: {str(e)[:80]}", flush=True); continue
+        ctx = _render(secs, fs, xml); cf = _cf_sum(ctx); place = _rou_place(xml, fs, ctx)
+        v, why = _resolve(json.loads(r[11] or "{}"), cf, place)
+        st[why.split("(")[0][:14] if v else "미확정"] = st.get(why.split("(")[0][:14] if v else "미확정", 0) + 1
+        print(f"  [{'확정' if v else '보류'}] {nm.get(r[0], r[0])} {r[1]} {r[2]} {fs} {rn} 사이트 {r[5]/1e8:,.1f} · AI {r[7]/1e8:,.1f} → {'-' if not v else f'{v/1e8:,.1f}'} · 조정 {'-' if not cf else f'{cf/1e8:,.1f}'} · 사용권 {place} · {why}", flush=True)
+        if v:
+            con.execute("UPDATE ai_verify SET ai_val=?, reason=? WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=? AND field=?",
+                        (v, f"[합계확인] [근거확인] [재검산: {why}] " + str(r[10] or "").replace("[합계확인] ", ""), *tuple(r)[:4], field))
+    con.commit()
+    print(f"[verify_ai] 재검산 결과 {st}", flush=True)
+
 
 def _render(secs, fs, xml_text):
     """원문에서 상각 관련 줄만 — 현금흐름표 본문(재무제표 절) + 주석 표(fs 일치)"""
@@ -92,6 +178,9 @@ def _render(secs, fs, xml_text):
                 seg = m.group(0)
                 if re.search(r"상각|감가", seg) and re.search(r"\d{1,3}(,\d{3})+", seg):
                     out.append(f"[{s.get('t')}] 문장: {seg.strip()}")
+    bs = _bs_lines(xml_text, fs)
+    if bs:                                          # 12-26: 사용권자산이 유형자산에 포함 표시되는 회사의 이중계상(대한제분·KTcs)을 모델이 스스로 가르게 함
+        out.insert(0, "[재무상태표 본문] 자산 표시 줄(사용권자산 줄이 없으면 유형자산에 포함해 표시하는 회사)\n" + "\n".join(bs))
     txt = "\n\n".join(out)
     return txt[:30000]
 
@@ -331,6 +420,19 @@ def apply_jump(con, field="jump2"):
             n += 1
             print(f"  [AI정정] {nm.get(r[0], r[0])} {r[1]} {r[2]} {r[3]}: {'-' if b is None else f'{b/1e8:,.1f}'} → {r[4]/1e8:,.1f}억", flush=True)
     print(f"[verify_ai] 반영 후보 {len(rows)}행 · 누적 역전 보류 {skip}행 · 값이 바뀐 {n}행 · 남은 튀는 분기 {len(jump_quarters(con))}칸", flush=True)
+
+
+def redo_rows(con):
+    """합계 불일치·값 없음이던 보고서만 — 아직 튀는 칸에 해당하는 것(개선한 발췌로 다시 묻기)"""
+    bad = {tuple(r) for r in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div FROM ai_verify WHERE field='jump2' AND (reason LIKE '[합계불일치]%' OR ai_val IS NULL)")}
+    return [r for r in jump_rows(con) if r[:4] in bad]
+
+
+def merge_redo(con):
+    """다시 물은 답(jump3) 중 근거확인된 것만 jump2로"""
+    n = con.execute("""INSERT OR REPLACE INTO ai_verify SELECT corp_code, bsns_year, reprt_code, fs_div, 'jump2', site_val, alt_val, ai_val, verdict, evidence, reason, comp, rcept_no, model, tin, tout, at
+                       FROM ai_verify WHERE field='jump3' AND reason LIKE '[합계확인] [근거확인]%' AND ai_val > 0""").rowcount
+    con.commit(); print(f"[verify_ai] 다시 물은 답 중 근거확인 {n}행 → 반영 후보", flush=True)
 
 
 def run_rows(con, rows, model, usd, field):
