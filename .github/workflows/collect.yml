@@ -201,6 +201,9 @@ jobs:
             site/data/c/086520.json
             site/data/c/000660.json
             site/data/c/005930.json
+            site/data/c/006360.json
+            site/data/c/047820.json
+            site/data/c/U00826435.json
       - name: ensure pages project
         if: github.event.inputs.job != 'unlisted' && env.DB_OK == '1'
         continue-on-error: true
