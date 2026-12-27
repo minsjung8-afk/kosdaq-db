@@ -124,6 +124,25 @@ def _walk(o, fn):
     return o
 
 
+_PAIR = re.compile(r"([\d,]{4,})\s*(백만원|천원)\s*\((약\s*)?([\d,.]+)\s*억(원)?\)")
+
+
+def fix_pair(s, log=None):
+    """'790,572백만원(약 79,057억)'처럼 원문 금액 옆에 AI가 적은 억원 환산이 틀리면 원문 금액으로 다시 계산(2026-12-27 GS건설 심사 포인트 10배 오류)"""
+    def f(m):
+        try:
+            v = float(m.group(1).replace(",", "")) * (1e6 if m.group(2) == "백만원" else 1e3) / 1e8; o = float(m.group(4).replace(",", ""))
+        except ValueError:
+            return m.group(0)
+        if abs(v - o) <= max(1, v * 0.01):
+            return m.group(0)
+        r = f"{m.group(1)}{m.group(2)}(약 {v:,.0f}억{m.group(5) or ''})"
+        if log is not None:
+            log.append(f"환산 정정 {m.group(0)} → {r}")
+        return r
+    return _PAIR.sub(f, s) if isinstance(s, str) else s
+
+
 def apply(d):
     """d(회사 상세)의 AI 텍스트를 제자리에서 보정. 반환: 보정·표시 건수 목록"""
     if d.get("currency") and d["currency"] != "KRW":
@@ -142,6 +161,12 @@ def apply(d):
         rs["summary"] = _walk(rs["summary"], fn)
         if len(log) > n0:
             rs["summary"]["_unit_fix"] = log[n0:]
+    g = lambda t: fix_pair(t, log)
+    for k in ("review_points", "rating_summary"):
+        if d.get(k):
+            d[k] = _walk(d[k], g)
+    if isinstance(b.get("summary"), dict):
+        b["summary"] = _walk(b["summary"], g)
     fa = d.get("fin_ai")
     if fa:
         fa["summary"] = _walk(fa.get("summary"), fn)
