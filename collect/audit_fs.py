@@ -223,12 +223,17 @@ def _dup_names(rows):
     cl, ncl = at("유동부채"), at("비유동부채", "고정부채")
     end = next((i for i, n in enumerate(nms, 1) if ncl and i > ncl and re.match(r"부채(총계|합계|총액)|자본(총계|금)?$", n)), len(nms) + 1)
     ca, cash = at("유동자산"), next((i for i, n in enumerate(nms, 1) if "현금및현금성자산" in n), None)
-    if not cl or not ncl or cl > ncl or (ca and cash and ca > cash):
+    if not cl or not ncl or (ca and cash and ca > cash):
         return {}
+    if cl > ncl:                                    # 비유동부채가 먼저 나오는 양식(이엔에스시티가스, 12-27)
+        end = next((i for i, n in enumerate(nms, 1) if i > cl and re.match(r"부채(총계|합계|총액)|자본(총계|금)?$", n)), len(nms) + 1)
+        cur_rng, non_rng = (cl, end), (ncl, cl)
+    else:
+        cur_rng, non_rng = (cl, ncl), (ncl, end)
     out, names = {}, set(nms)
     for n in {x for x in nms if nms.count(x) > 1}:
-        a = [i for i, x in enumerate(nms, 1) if x == n and cl < i < ncl]
-        b = [i for i, x in enumerate(nms, 1) if x == n and ncl < i < end]
+        a = [i for i, x in enumerate(nms, 1) if x == n and cur_rng[0] < i < cur_rng[1]]
+        b = [i for i, x in enumerate(nms, 1) if x == n and non_rng[0] < i < non_rng[1]]
         if len(a) == 1 and len(b) == 1 and "유동" not in n and f"유동{n}" not in names and f"비유동{n}" not in names:
             out[a[0]], out[b[0]] = f"유동{n}", f"비유동{n}"
     return out
@@ -373,14 +378,17 @@ def dup_scan(con):
     for k, rows in g.items():
         at = lambda *n: next((o for o, a, v, rc in rows if financials._norm_nm(a) in n), None)
         cl, ncl = at("유동부채"), at("비유동부채", "고정부채")
-        if not cl or not ncl or cl > ncl:
+        if not cl or not ncl:
             continue
         have = {o for o, *_ in rows}
-        gaps = [o for o in range(cl + 1, ncl) if o not in have]
-        dup = [(a, v) for o, a, v, rc in rows if o > ncl and v and financials._BOR_NM.search(financials._norm_nm(a)) and not financials._BOR_EX.search(financials._norm_nm(a)) and "유동" not in a and not a.startswith(("장기", "단기"))]
+        if cl > ncl:                                # 비유동 먼저: 뒤(유동)에 남은 이름, 앞(비유동) 구간의 빈칸
+            gaps = [o for o in range(ncl + 1, cl) if o not in have]; first, sec = ncl, cl
+        else:
+            gaps = [o for o in range(cl + 1, ncl) if o not in have]; first, sec = cl, ncl
+        dup = [(a, v) for o, a, v, rc in rows if o > sec and v and financials._BOR_NM.search(financials._norm_nm(a)) and not financials._BOR_EX.search(financials._norm_nm(a)) and "유동" not in a and not a.startswith(("장기", "단기"))]
         if gaps and dup:
-            tot = next((v for o, a, v, rc in rows if o == cl), None) or 0
-            miss = tot - sum(v or 0 for o, a, v, rc in rows if cl < o < ncl)
+            tot = next((v for o, a, v, rc in rows if o == first), None) or 0
+            miss = tot - sum(v or 0 for o, a, v, rc in rows if first < o < sec)
             bor = con.execute("SELECT borrowings FROM fin_kpi WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", k).fetchone()
             bad.append((k, len(gaps), dup, miss, bor[0] if bor else None, rows[0][3]))
     cos = {b[0][0] for b in bad}

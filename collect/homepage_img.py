@@ -113,3 +113,34 @@ def sample(con, stocks):
         for p in d["pages"]:
             print("    ", " | ".join(str(x)[:90] for x in p), flush=True)
     z.close()
+
+
+def dump(con, stocks):
+    import build_site
+    from common import ztext
+    con.commit(); build_site.build()
+    for sc in stocks:
+        d = json.loads((build_site.SITE / "data" / "c" / f"{sc}.json").read_text(encoding="utf-8")); d["prices"] = []
+        t = json.dumps(d, ensure_ascii=False)
+        for i in range(0, len(t), 6000):
+            print(f"@@J|{sc}|{json.dumps(t[i:i + 6000], ensure_ascii=False)}", flush=True)
+        r = con.execute("SELECT corp_name, hm_url FROM company WHERE stock_code=?", (sc,)).fetchone()
+        b = con.execute("SELECT b.bsns_year, b.rcept_no, COALESCE(b.full_z, b.full_text) FROM business b JOIN company c USING(corp_code) WHERE c.stock_code=? ORDER BY b.bsns_year DESC LIMIT 1", (sc,)).fetchone()
+        tx = (ztext(b[2]) or "") if b and b[2] else ""
+        hits = [m.start() for m in re.finditer(r"매출\s*실적|매출\s*및\s*수주|부문별\s*매출|매출액\s*및\s*비중|주요\s*제품\s*등의\s*현황", tx)][:5]
+        for h in hits:
+            print(f"@@B|{sc}|{b[0]}|{b[1]}|{json.dumps(tx[h:h + 3500], ensure_ascii=False)}", flush=True)
+        try:
+            w = crawl((r[1] or "").strip()) if r[1] else {"pages": [], "imgs": [], "base": None, "blocked": None}
+        except Exception as e:  # noqa
+            print(f"@@H|{sc}|접속 실패 {str(e)[:120]}", flush=True); continue
+        print(f"@@H|{sc}|{w['base']} 막힘={w['blocked']} 쪽 {len(w['pages'])} 사진 {len(w['imgs'])}", flush=True)
+        for c in w["imgs"]:
+            try:
+                import fitz
+                p = fitz.Pixmap(c["bytes"]); wh = f"{p.width}x{p.height}"
+            except Exception:  # noqa
+                wh = "?"
+            print("@@P|" + json.dumps({"sc": sc, "wh": wh, "kb": len(c["bytes"]) // 1024, **{k: c[k] for k in ("src", "alt", "near", "page", "lab", "title")}}, ensure_ascii=False), flush=True)
+        for g in w["pages"]:
+            print("@@G|" + sc + "|" + " | ".join(str(x)[:100] for x in g), flush=True)
