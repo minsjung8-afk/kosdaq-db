@@ -17,13 +17,14 @@ from da_ai import PRICES, _think
 SITE = "https://kosdaq-db.pages.dev/"
 P_PHOTO = """회사 '{nm}'({ind}) 홈페이지에서 모은 사진들이다. 여신 심사용 회사 요약자료의 '주요 제품·사업' 칸에 넣을 사진을 최대 4장 고른다.
 고르는 순서: ① 회사가 만드는 제품·판매 상품 ② 공장·설비·시공 실적·운영 시설 ③ 대표 콘텐츠·서비스 화면.
+각 사진은 바로 앞 [번호]의 것이다. 사진 내용과 설명이 맞는지 하나씩 확인한다.
 고르지 않음: 글자 위주 배너·포스터·인증서·조직도·도표·로고, 회사와 무관해 보이는 배경·인물·풍경 사진, 같은 대상을 찍은 중복, 무엇인지 알 수 없는 사진. 맞는 것이 없으면 빈 목록.
 설명(cap)은 함께 준 대체글·주변글·메뉴 이름에 적힌 제품·사업 이름으로 18자 이내. 거기에 없는 모델명·수치는 지어내지 말고, 이름을 알 수 없으면 사진에 보이는 것을 일반 명사로 적는다.
 JSON만 출력: {{"pick":[{{"i":번호,"cap":"설명"}}]}}"""
 P_SEG = """사업보고서 「사업의 내용」에서 이 회사의 부문별(또는 제품별) 매출액 표 하나를 옮긴다. 셀은 ' |'와 줄바꿈으로 나뉘어 있고, 병합 셀 때문에 앞 칸이 빠진 행이 있다.
 고르는 순서: ① 여러 연도가 있는 「매출 및 수주상황 — 매출실적」 표 ② 없으면 「주요 제품 및 서비스」의 매출액 표. 종속회사별로 표가 나뉘면 회사 전체(연결) 합계가 있는 표. 부문이 많으면 가장 상위 구분을 쓴다(12행 이내).
 규칙: 숫자는 원문 표기 그대로(쉼표 포함, 음수는 원문 모양 그대로) 문자열로. 계산해서 만든 숫자 금지. 소계 행은 넣지 않는다(상위 구분의 소계만 있는 표면 그 소계를 부문 행으로 쓰고 하위 행은 뺀다). 내부거래·연결조정 행은 adj에. 연간(사업연도 전체) 금액만, 최근 연도부터.
-JSON만 출력: {"unit":"원|천원|백만원|억원","years":[최근 연도부터 표에 있는 연간 열 수만큼 1,2,3],"rows":[{"seg":"부문","item":"품목·하위 구분 또는 빈칸","v":["최근","직전","전전"]}],"adj":["..."] 또는 null,"total":["최근","직전","전전"]}
+JSON만 출력: {"unit":"원|천원|백만원|억원","years":[최근 연도부터 표에 있는 연간 열 수만큼 1,2,3],"rows":[{"seg":"부문","item":"품목·하위 구분 또는 빈칸","v":["최근","직전","전전"]}],"adj":[{"name":"내부거래","v":["최근","직전","전전"]}] 또는 null,"total":["최근","직전","전전"]}
 표가 없으면 {"rows":[]}"""
 
 
@@ -98,14 +99,15 @@ def _photo_one(cl, model, nm, ind, url):
 # ── 부문별 매출 ───────────────────────────────────────
 def _seg_text(tx):
     """매출 표가 있을 만한 구간만: 「매출 및 수주상황」 제목(표가 뒤따르는 것) 뒤 9천자 + 「주요 제품」 뒤 4천자"""
-    dens = lambda h, n: len(re.findall(r"\d{1,3}(?:,\d{3})+", tx[h:h + n]))
+    dens = lambda h, n: min(len(re.findall(r"\d{1,3}(?:,\d{3})+", tx[h:h + n])), 30)
+    yrs = lambda h, n: min(len(set(re.findall(r"제\s*\d+\s*기|20[12]\d\s*년", tx[h:h + n]))), 3)       # 여러 연도가 나란히 있는 표 우선
     a = [m.start() for m in re.finditer(r"매출\s*및\s*수주\s*상황|매출\s*실적|매출에\s*관한\s*사항", tx)]
     b = [m.start() for m in re.finditer(r"주요\s*제품\s*(?:및\s*서비스|등의?\s*(?:현황|매출)|,?\s*서비스)|부문별\s*(?:매출|재무)", tx)]
-    out = []
-    if a:
-        h = max(a, key=lambda x: (min(dens(x, 5000), 40), -x)); out.append(tx[h:h + 9000])
-    if b:
-        h = max(b, key=lambda x: (min(dens(x, 3000), 20), -x)); out.append(tx[h:h + 4000])
+    ref = lambda L: [x for x in L if not re.search(r"참조|참고", tx[x:x + 45])] or L                       # '…을 참조하시기 바랍니다' 안내 문구는 제목이 아님
+    a, b, out = ref(a), ref(b), []
+    for L, w, n in ((a, 9000, 900), (b, 4000, 2000)):
+        if L:
+            h = max(L, key=lambda x: (dens(x, n) >= 5, yrs(x, n), dens(x, 3000), -x)); out.append(tx[h:h + w])
     return "\n\n=====\n\n".join(out)
 
 
@@ -124,10 +126,13 @@ def seg_check(j, txt, rev, year):
     mul = {"원": 1, "천원": 1e3, "백만원": 1e6, "억원": 1e8}.get(j.get("unit")); T = [_num(x) for x in j.get("total") or []]
     if not mul or not T or not T[0]:
         return None, "단위·합계 없음"
-    rows, adj = j["rows"], j.get("adj") or []
+    rows, A = j["rows"], j.get("adj") or []                     # 조정 행: 형식이 달라도(문자열 한 줄 등) 숫자 열로 풀어 여러 행을 더함
+    A = [A] if isinstance(A, (str, dict)) or (A and all(isinstance(x, str) and len(re.findall(r"\d[\d,.]*", x)) <= 1 for x in A)) else A
+    adjs = [x.get("v") or [] if isinstance(x, dict) else x if isinstance(x, list) else re.findall(r"[(\-△▲−]?\s?\d[\d,]*(?:\.\d+)?\)?|(?<=[\s|/])-(?=[\s|/]|$)", x) for x in A]
+    adj = [str(sum((_num(a[k]) or 0.0) if k < len(a) else 0.0 for a in adjs)) for k in range(len(T))] if adjs else []
     if len(rows) > 16:
         return None, "행 과다"
-    flat = [v for r in rows for v in r.get("v", [])] + list(adj) + list(j["total"])
+    flat = [v for r in rows for v in r.get("v", [])] + [v for a in adjs for v in a] + list(j["total"])
     nt = set(re.findall(r"\d[\d,]*(?:\.\d+)?", txt))
     miss = [v for v in flat if re.search(r"\d", str(v)) and re.sub(r"[^\d.,]", "", str(v)).strip(".,") not in nt]
     if miss:
@@ -139,7 +144,7 @@ def seg_check(j, txt, rev, year):
         vs = [_num((r.get("v") or [])[k]) if k < len(r.get("v") or []) else 0.0 for r in rows]
         if any(v is None for v in vs):
             break
-        s = sum(vs) + (_num(adj[k]) or 0.0 if k < len(adj) else 0.0)
+        s = sum(vs) + (float(adj[k]) if k < len(adj) else 0.0)
         if abs(s - T[k]) > max(abs(T[k]) * .003, len(rows)):
             if k == 0:
                 return None, f"부문 합 {s:,.0f} ≠ 합계 {T[k]:,.0f}"
@@ -156,8 +161,8 @@ def seg_check(j, txt, rev, year):
         return None, "합계 확인 불가"
     n = len(keep); E = lambda v: None if v is None else round(v * mul / 1e8, 1)
     R = [{"seg": str(r.get("seg") or "")[:30], "item": str(r.get("item") or "")[:36], "v": [E(_num(r["v"][k]) if k < len(r["v"]) else None) for k in range(n)]} for r in rows]
-    if any(_num(x) for x in adj[:n]):
-        R.append({"seg": "내부거래·연결조정", "item": "", "v": [E(_num(adj[k]) if k < len(adj) else None) for k in range(n)]})
+    if any(float(x) for x in adj[:n]):
+        R.append({"seg": "내부거래·연결조정", "item": "", "v": [E(float(adj[k])) for k in range(n)]})
     return {"basis": base, "years": keep, "rows": R, "total": [E(T[k]) for k in range(n)]}, "확인"
 
 
@@ -207,7 +212,8 @@ def fill_holders(con):
 def _target(con, n):
     """시가총액 상위 40% + 나머지는 시총 순위에서 고르게(소형사 포함) — 대형사만 보면 성공률이 부풀려짐"""
     L = [dict(r) for r in con.execute("""SELECT c.corp_code, c.corp_name, c.stock_code, c.hm_url, c.sector_krx FROM company c JOIN price_summary p USING(stock_code)
-         WHERE p.mcap IS NOT NULL AND c.corp_name NOT LIKE '%스팩%' AND c.corp_name NOT LIKE '%기업인수목적%' ORDER BY p.mcap DESC""")]
+         WHERE p.mcap IS NOT NULL AND p.asof=(SELECT MAX(q.asof) FROM price_summary q WHERE q.stock_code=p.stock_code) AND c.corp_name NOT LIKE '%스팩%' AND c.corp_name NOT LIKE '%기업인수목적%' ORDER BY p.mcap DESC""")]
+    L = list({x["corp_code"]: x for x in L}.values())          # 회사당 한 번만(12-27 첫 시험에서 같은 회사를 수십 번 처리한 실수 방지)
     a = int(n * .4); rest = L[a:]; m = n - a; pick = L[:a] + [rest[int(i * len(rest) / m)] for i in range(m)] if m and rest else L[:n]
     for sc in ("006360", "086520", "047820"):                 # 시안 회사는 반드시 포함
         if not any(x["stock_code"] == sc for x in pick):
@@ -230,10 +236,11 @@ def run(con, n=100, usd=5.0):
         F = {}
         for t in T:
             cc = t["corp_code"]
-            if tx[cc]:
+            done = con.execute("SELECT 1 FROM brief_seg WHERE corp_code=? AND json IS NOT NULL AND json LIKE '%\", \"%'", (cc,)).fetchone() and t["stock_code"] != "006360"
+            if tx[cc] and not done:
                 F[ex.submit(_seg_one, cl, tx[cc][2], rev[cc], tx[cc][0])] = ("매출", t)
             if t["hm_url"]:
-                F[ex.submit(_photo_one, cl, "claude-haiku-5-5", t["corp_name"], t["sector_krx"], t["hm_url"])] = ("사진", t)
+                F[ex.submit(_photo_one, cl, "claude-sonnet-5-5", t["corp_name"], t["sector_krx"], t["hm_url"])] = ("사진", t)
         for f in as_completed(F):
             k, t = F[f]; cc = t["corp_code"]
             if sum(cost.values()) > usd:

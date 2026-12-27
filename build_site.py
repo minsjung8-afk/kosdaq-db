@@ -70,6 +70,10 @@ def _shareholders(con, cc):
     year = rows[0]["bsns_year"]
     total_rows = [r for r in rows if (r["nm"] or "").strip() in ("계", "합계", "총계")]
     body = [r for r in rows if r not in total_rows and (r["stock_knd"] or "보통주").startswith("보통")]
+    if not body:          # 2026-12-27: 주식 종류를 '의결권 있는 주식'·'기명식 보통주' 등으로 적은 회사(SK하이닉스 등)가 통째로 빠지던 문제 — 우선주·무의결권만 제외
+        _v = lambda r: not re.search(r"우선|없는|무의결|종류주|상환|전환", r["stock_knd"] or "")
+        body = [r for r in rows if r not in total_rows and _v(r)]
+        total_rows = [r for r in total_rows if _v(r)] or total_rows
     body.sort(key=lambda r: r["trmend_posesn_stock_qota_rt"] or 0, reverse=True)
     if total_rows:
         t = next((r for r in total_rows if (r["stock_knd"] or "보통주").startswith("보통")), total_rows[0])
