@@ -135,6 +135,28 @@ def accept_listed(con, path="da_accept_1227.json"):
     print(f"[da_guard] 목록 승인 {n}/{len(ok)}칸 · 계속 보류 {keep}칸", flush=True)
 
 
+def accept_values(con, path="da_accept_1227b.json"):
+    """사용자가 승인한 원문 확인값(이름·기간·기준·값)이 KPI에 실제로 들어간 칸만 새 기준으로 확정하고 묶음 보류에서 뺌"""
+    _ensure(con)
+    ok = [tuple(x) for x in json.loads((ROOT / path).read_text(encoding="utf-8"))]
+    cur, n = _cur(con), 0
+    code = {}
+    for cc, nm in con.execute("SELECT corp_code, corp_name FROM company"):
+        code.setdefault(nm, []).append(cc)
+    for nm, y, rc, fs, v in ok:
+        for cc in code.get(nm, []):
+            k = (cc, y, rc, fs); c = cur.get(k)
+            if c and c[0] is not None and c[1] == "da_ai_verify:원문" and abs(c[0] / 1e8 - float(v)) < 0.06:
+                con.execute("INSERT OR REPLACE INTO da_snap VALUES (?,?,?,?,?,?)", (*k, c[0], c[1]))
+                for t in ("da_hold", "da_keep"):
+                    con.execute(f"DELETE FROM {t} WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", k)
+                n += 1; break
+        else:
+            print(f"[da_guard] 승인값과 현재 값이 달라 그대로 둠: {nm} {y}/{rc}/{fs} 승인 {v}억", flush=True)
+    con.commit()
+    print(f"[da_guard] 승인 {n}/{len(ok)}칸", flush=True)
+
+
 def accept(con):
     _ensure(con)
     n = con.execute("SELECT COUNT(*) FROM da_hold").fetchone()[0]

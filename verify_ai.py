@@ -506,6 +506,33 @@ def keep_rows(con):
     return out
 
 
+def diag(con, field="gap1", show=3):
+    """빈칸 판정 탈락 사유 집계 + 사유별 발췌 예시 — AI 0, 값 변경 없음"""
+    from collections import Counter
+    from business import fetch_document_xml
+    from notes_v2 import extract_notes_v2
+    nm = {r[0]: r[1] for r in con.execute("SELECT corp_code, corp_name FROM company")}
+    st, ex, cache = Counter(), Counter(), (None, None)
+    for r in con.execute("SELECT * FROM ai_verify WHERE field=? AND COALESCE(reason,'') NOT LIKE '%[근거확인]%' ORDER BY rcept_no", (field,)).fetchall():
+        try:
+            if cache[0] != r[12]:
+                xml = fetch_document_xml(r[12]); cache = (r[12], xml, extract_notes_v2(xml))
+            xml, secs = cache[1:]
+        except Exception as e:  # noqa
+            st["원문실패"] += 1; continue
+        ctx = _render(secs, r[3], xml); cf = _cf_sum(ctx); comp = {k: float(v) for k, v in (json.loads(r[11] or "{}") or {}).items() if v not in (None, "", 0)}
+        nfs = Counter(s.get("fs") for s in secs)
+        tot = sum(comp.values())
+        miss = [k for k, v in comp.items() if not _has_num(ctx, v)]
+        why = ("발췌없음(" + ("주석에 기준 없음" if not nfs.get(r[3]) else "상각표 없음") + ")" if len(ctx) < 200 else "값없음" if not comp else "숫자없음" if miss
+               else "현금흐름불일치" if cf and abs(tot - cf) > cf * 0.005 else "사용권누락" if "사용권" in ctx and not comp.get("사용권") else "이중계상의심" if comp.get("사용권") and _rou_in_ppe(ctx, comp.get("유형") or 0, comp["사용권"]) else "합계불일치")
+        st[why] += 1; ex[why] += 1
+        print(f"  [탈락] {why} {nm.get(r[0])} {r[1]} {r[2]} {r[3]} {r[12]} AI {'-' if not r[7] else f'{r[7]/1e8:,.1f}'} 합 {tot/1e8:,.1f} 조정 {'-' if not cf else f'{cf/1e8:,.1f}'} 사용권 {_rou_place(xml, r[3], ctx)} 발췌 {len(ctx)}자 주석 {dict(nfs)} · {(r[10] or '')[:140]}", flush=True)
+        if ex[why] <= show:
+            print("\n".join("      │" + ln[:170] for ln in ctx.splitlines()[:45]), flush=True)
+    print(f"[verify_ai] 탈락 사유 {dict(st)}", flush=True)
+
+
 def merge_redo(con, fields=("jump3",)):
     """다시 물은 답(jump3) 중 근거확인된 것만 jump2로"""
     n = con.execute(f"""INSERT OR REPLACE INTO ai_verify SELECT corp_code, bsns_year, reprt_code, fs_div, 'jump2', site_val, alt_val, ai_val, verdict, evidence, reason, comp, rcept_no, model, tin, tout, at

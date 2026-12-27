@@ -45,7 +45,7 @@ def _n(s):
     return None if not d else (-1 if neg else 1) * float(d)
 
 
-def run(con, n=40, usd=3.0, only=None):
+def run(con, n=40, usd=3.0, only=None, listed=False):
     import anthropic
     from business import fetch_document_xml
     from summarize import _parse_json
@@ -56,6 +56,12 @@ def run(con, n=40, usd=3.0, only=None):
            WHERE c.market='UNLISTED' AND k.reprt_code='11011' AND k.total_assets IS NOT NULL
              AND EXISTS (SELECT 1 FROM fin_raw r WHERE r.corp_code=k.corp_code AND r.bsns_year=k.bsns_year AND r.reprt_code='11011' AND r.fs_div=k.fs_div AND r.account_id='-표준계정코드 미사용-' AND r.sj_div='BS')
            GROUP BY k.corp_code, k.fs_div ORDER BY substr(k.corp_code, 5), k.corp_code"""
+    if listed:                                              # 재무 API(XBRL) 출처: 상장사 최신 사업보고서 — 총차입금 분류 규칙이 맞는지
+        q = """SELECT k.corp_code, c.corp_name, MAX(k.bsns_year), k.fs_div,
+                 (SELECT r.rcept_no FROM fin_raw r WHERE r.corp_code=k.corp_code AND r.bsns_year=k.bsns_year AND r.reprt_code='11011' AND r.fs_div=k.fs_div AND r.sj_div='BS' LIMIT 1) rn
+               FROM fin_kpi k JOIN company c ON c.corp_code=k.corp_code
+               WHERE c.market IN ('KOSPI','KOSDAQ','KONEX') AND c.delisted_dt IS NULL AND k.reprt_code='11011' AND k.total_assets IS NOT NULL AND COALESCE(c.induty_code,'') NOT GLOB '6[456]*'
+               GROUP BY k.corp_code, k.fs_div ORDER BY substr(k.corp_code, 5), k.corp_code"""
     rows = [tuple(r) for r in con.execute(q) if r[4] and ":" not in r[4]]
     if only:
         rows = [r for r in rows if r[0] in only]
@@ -69,7 +75,14 @@ def run(con, n=40, usd=3.0, only=None):
     def one(r):
         if cost() >= usd:
             return None
-        ctx = _statements_text(fetch_document_xml(r[4]))
+        xml = fetch_document_xml(r[4])
+        if listed:
+            from audit_fs import annual_sections
+            from business import _strip
+            t = _strip(annual_sections(xml).get(r[3]) or ""); m0 = re.search(r"자\s*본\s*변\s*동\s*표", t[3000:])
+            ctx = t[:3000 + m0.start()][:30000] if m0 else t[:30000]
+        else:
+            ctx = _statements_text(xml)
         if len(ctx) < 500:
             return r, None, ""
         m = client.messages.create(model="claude-sonnet-5-5", max_tokens=4000, messages=[{"role": "user", "content": PROMPT.format(name=r[1], y=r[2], fs="연결" if r[3] == "CFS" else "별도", ctx=ctx)}])
