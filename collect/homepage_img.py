@@ -96,6 +96,10 @@ def sample(con, stocks):
     z = zipfile.ZipFile(Path("unlisted_candidates.zip"), "w")
     for sc in stocks:
         r = con.execute("SELECT corp_name, hm_url FROM company WHERE stock_code=?", (sc,)).fetchone()
+        b = con.execute("SELECT b.bsns_year, b.rcept_no, COALESCE(b.full_z, b.full_text) FROM business b JOIN company c USING(corp_code) WHERE c.stock_code=? ORDER BY b.bsns_year DESC LIMIT 1", (sc,)).fetchone()
+        if b and b[2]:                                      # 사업보고서 '사업의 내용' 원문(매출 및 수주상황 표) — 부문별 매출액 시안용
+            from common import ztext
+            z.writestr(f"{sc}/biz_{b[0]}_{b[1]}.txt", ztext(b[2]) or "")
         if not r or not r[1]:
             print(f"[홈페이지] {sc} 주소 없음", flush=True); continue
         try:
