@@ -167,7 +167,7 @@ def seg_check(j, txt, rev, year):
 
 
 def _seg_one(cl, tx, rev, year):
-    txt = _seg_text(tx); usd = 0
+    txt = tx; usd = 0
     if len(txt) < 300:
         return None, "매출 구간 없음", 0, "-"
     why = ""
@@ -221,32 +221,39 @@ def _target(con, n):
     return pick
 
 
-def run(con, n=100, usd=5.0):
+def run(con, n=100, usd=5.0, minutes=None):
+    """n=0이면 상장사 전체(시총 순, 한 번 시도한 회사는 건너뜀). minutes: 이 시간이 지나면 저장된 데까지로 멈춤 → 다시 실행하면 이어서"""
     import anthropic
-    _tables(con); fill_holders(con)
-    cl = anthropic.Anthropic(); T = _target(con, n); rev, tx = {}, {}
+    import time
+    t0 = time.time(); _tables(con)
+    if n:
+        fill_holders(con)
+    cl = anthropic.Anthropic(); T = _target(con, n or 10 ** 6); rev, tx = {}, {}
+    tried = lambda tb: set() if n else {r[0] for r in con.execute(f"SELECT corp_code FROM {tb}")}
+    d_s, d_p = tried("brief_seg"), tried("brief_photo"); T = [t for t in T if n or t["corp_code"] not in d_s or (t["hm_url"] and t["corp_code"] not in d_p)]
+    print(f"[보강] 대상 {len(T)}사", flush=True)
     for t in T:
         cc = t["corp_code"]; rev[cc] = {}
         for r in con.execute("SELECT fs_div, bsns_year, revenue FROM fin_kpi WHERE corp_code=? AND reprt_code='11011' AND revenue IS NOT NULL", (cc,)):
             rev[cc].setdefault(r[0], {})[r[1]] = r[2]
         b = con.execute("SELECT bsns_year, rcept_no, COALESCE(full_z, full_text) FROM business WHERE corp_code=? AND (full_z IS NOT NULL OR full_text IS NOT NULL) ORDER BY bsns_year DESC LIMIT 1", (cc,)).fetchone()
-        tx[cc] = (b[0], b[1], ztext(b[2]) or "") if b else None
+        tx[cc] = (b[0], b[1], _seg_text(ztext(b[2]) or "")) if b and cc not in d_s else None
     cost = {"사진": 0.0, "매출": 0.0}; C = {}; add = lambda k: C.__setitem__(k, C.get(k, 0) + 1)
-    with ThreadPoolExecutor(6) as ex:
+    with ThreadPoolExecutor(6 if n else 10) as ex:
         F = {}
         for t in T:
             cc = t["corp_code"]
             done = con.execute("SELECT 1 FROM brief_seg WHERE corp_code=? AND json IS NOT NULL AND json LIKE '%\", \"%'", (cc,)).fetchone() and t["stock_code"] != "006360"
-            if tx[cc] and not done:
+            if tx[cc] and not done and cc not in d_s:
                 F[ex.submit(_seg_one, cl, tx[cc][2], rev[cc], tx[cc][0])] = ("매출", t)
-            if t["hm_url"]:
+            if t["hm_url"] and cc not in d_p:
                 F[ex.submit(_photo_one, cl, "claude-sonnet-5-5", t["corp_name"], t["sector_krx"], t["hm_url"])] = ("사진", t)
         for f in as_completed(F):
             k, t = F[f]; cc = t["corp_code"]
-            if sum(cost.values()) > usd:
+            if sum(cost.values()) > usd or (minutes and time.time() - t0 > minutes * 60):
                 for g in F:
                     g.cancel()
-                print("[보강] 비용 상한 도달 — 중단", flush=True); break
+                print("[보강] 비용·시간 상한 도달 — 여기까지 저장하고 멈춤", flush=True); break
             try:
                 v, note, u, x = f.result()
             except Exception as e:  # noqa
