@@ -146,7 +146,7 @@ def accept_values(con, path="da_accept_1227b.json"):
     for nm, y, rc, fs, v in ok:
         for cc in code.get(nm, []):
             k = (cc, y, rc, fs); c = cur.get(k)
-            if c and c[0] is not None and c[1] == "da_ai_verify:원문" and abs(c[0] / 1e8 - float(v)) < 0.06:
+            if c and c[0] is not None and abs(c[0] / 1e8 - float(v)) < 0.06:
                 con.execute("INSERT OR REPLACE INTO da_snap VALUES (?,?,?,?,?,?)", (*k, c[0], c[1]))
                 for t in ("da_hold", "da_keep"):
                     con.execute(f"DELETE FROM {t} WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", k)

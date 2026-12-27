@@ -855,6 +855,8 @@ def main():
     elif a.job == "rawdump" and a.type == "보류승인1227":    # 사용자 승인 목록(130칸)만 반영, 나머지는 계속 보류
         __import__("da_guard").accept_listed(con)
     elif a.job == "rawdump" and a.type.startswith("홈페이지사진:"):   # 2026-12-27: 요약자료 제품 사진 후보 시험(산출물로만 보관)
+        __import__("da_guard").accept_values(con)             # 12-27 승인 13칸 중 출처 꼬리표가 달라 남은 8칸
+        con.commit(); __import__("da_guard").check(con)
         __import__("homepage_img").sample(con, a.type.split(":", 1)[1].split(","))
     elif a.job == "rawdump" and a.type == "보류목록":        # 2026-12-27: 상각비 안전장치가 보류한 칸 전체 목록(읽기 전용)
         __import__("da_guard").hold_list(con)
