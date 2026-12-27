@@ -20,7 +20,17 @@ def _get(s, u, **k):
     return s.get(u, timeout=15, headers={"User-Agent": UA, "Accept-Language": "ko"}, **k)
 
 
-def crawl(url, pages=14, imgs=24):
+LOW = re.compile(r"앱|app\b|커넥트|회원|이벤트|event|고객|지원|support|채용|recruit|투자|\bir\b|esg|뉴스|news|보도|공지|notice|연혁|history|인사말|비전|조직|오시는|contact|윤리|수상|카탈로그|매장|대리점", re.I)
+
+
+def _score(txt, words):
+    """주력 제품 이름이 들어간 메뉴·사진 먼저, 앱·고객지원·소식·회사소개는 뒤로"""
+    t = str(txt or "").lower()
+    return 4 * any(w in t for w in words) + 2 * bool(re.search(r"제품|상품|product|브랜드|brand|시공|실적|portfolio|포트폴리오|작품|기종|라인업", t)) + bool(re.search(r"사업|business|솔루션|solution|서비스|공장|설비", t)) - 3 * bool(LOW.search(t))
+
+
+def crawl(url, pages=14, imgs=24, words=None):
+    """words: 주력 제품 낱말 — 주면 제품 메뉴부터 돌고 사진도 제품 관련 순으로 받음(2026-12-28 대동에 트랙터 대신 앱 화면이 뽑힌 문제)"""
     s = requests.Session()
     if not re.match(r"https?://", url):
         url = "https://" + url
@@ -39,6 +49,8 @@ def crawl(url, pages=14, imgs=24):
         return {"base": base, "blocked": True, "pages": [], "imgs": []}
     seen, queue, found, log = {base}, [(base, "첫 화면", r)], {}, []
     while queue and len(log) < pages:
+        if words is not None and len(log) > 0:
+            queue.sort(key=lambda q: -_score(q[1] + ' ' + urlparse(q[0]).path, words))
         u, lab, resp = queue.pop(0)
         try:
             resp = resp or _get(s, u)
@@ -66,17 +78,28 @@ def crawl(url, pages=14, imgs=24):
             near = im.find_parent(["li", "a", "figure", "div"])
             cap = (im.get("alt") or "").strip() or (near.get_text(" ", strip=True)[:60] if near else "")
             found.setdefault(v, {"src": v, "alt": (im.get("alt") or "").strip()[:80], "near": (near.get_text(" ", strip=True)[:120] if near else ""), "cap": cap[:80], "page": resp.url, "lab": lab, "title": title})
+        for el in (b.find_all(style=re.compile(r"background[^;]*url\(")) if words is not None else []):      # 배경으로 깔린 제품 사진
+            for src in re.findall(r"url\(['\"]?([^'\")]+\.(?:jpe?g|png|webp)[^'\")]*)", el["style"], re.I):
+                if not BAD.search(src.rsplit("/", 1)[-1]):
+                    v = urljoin(resp.url, src); nt = el.get_text(" ", strip=True)[:120]
+                    found.setdefault(v, {"src": v, "alt": "", "near": nt, "cap": nt[:80], "page": resp.url, "lab": lab, "title": title})
         for a in b.find_all("a", href=True):
             v = urljoin(resp.url, a["href"]).split("#")[0]; t = a.get_text(" ", strip=True)[:40]
             if urlparse(v).netloc.replace("www.", "") != host or v in seen or re.search(r"\.(pdf|zip|jpe?g|png|hwp|xlsx?)$|login|javascript|mailto", v, re.I):
                 continue
-            if KW.search(t) or KW.search(urlparse(v).path):
+            if KW.search(t) or KW.search(urlparse(v).path) or (words and any(w in t.lower() for w in words)):
                 seen.add(v)
                 if ok(v):
                     queue.append((v, t, None))
         time.sleep(0.5)
     out = []
     cand = sorted(found.values(), key=lambda x: (x["lab"] == "첫 화면", not x["alt"]))
+    if words is not None:
+        cand.sort(key=lambda x: -(_score(x["alt"] + " " + x["near"] + " " + x["src"].rsplit("/", 1)[-1], words) + _score(x["lab"] + " " + x["title"] + " " + urlparse(x["page"]).path, words)))
+        cnt, first, rest = {}, [], []
+        for c in cand:                                       # 한 쪽에서 6장까지만 먼저 → 여러 제품이 섞이게
+            cnt[c["page"]] = cnt.get(c["page"], 0) + 1; (first if cnt[c["page"]] <= 6 else rest).append(c)
+        cand = first + rest
     for c in cand:
         if len(out) >= imgs:
             break

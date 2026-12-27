@@ -15,12 +15,17 @@ from common import dart_get, to_num, ztext
 from da_ai import PRICES, _think
 
 SITE = "https://kosdaq-db.pages.dev/"
-P_PHOTO = """회사 '{nm}'({ind}) 홈페이지에서 모은 사진들이다. 여신 심사용 회사 요약자료의 '주요 제품·사업' 칸에 넣을 사진을 최대 4장 고른다.
-고르는 순서: ① 회사가 만드는 제품·판매 상품 ② 공장·설비·시공 실적·운영 시설 ③ 대표 콘텐츠·서비스 화면.
-각 사진은 바로 앞 [번호]의 것이다. 사진 내용과 설명이 맞는지 하나씩 확인한다.
-고르지 않음: 글자 위주 배너·포스터·인증서·조직도·도표·로고, 회사와 무관해 보이는 배경·인물·풍경 사진, 같은 대상을 찍은 중복, 무엇인지 알 수 없는 사진. 맞는 것이 없으면 빈 목록.
-설명(cap)은 함께 준 대체글·주변글·메뉴 이름에 적힌 제품·사업 이름으로 18자 이내. 거기에 없는 모델명·수치는 지어내지 말고, 이름을 알 수 없으면 사진에 보이는 것을 일반 명사로 적는다.
-JSON만 출력: {{"pick":[{{"i":번호,"cap":"설명"}}]}}"""
+Q_SUM = "SELECT summary_json FROM business WHERE corp_code=? AND summary_json IS NOT NULL ORDER BY bsns_year DESC LIMIT 1"
+P_PHOTO = """회사 '{nm}'({ind}) 홈페이지 사진이다. 여신 심사역이 '이 회사가 무엇을 팔아 돈을 버는지' 한눈에 알도록 요약자료에 넣을 사진을 고른다.
+이 회사의 매출 구성(주력 순):
+{prod}
+
+넣을 수 있는 사진: 위 매출 구성에 있는 제품·상품의 실물, 그 제품을 만드는 공장·설비, 건설·플랜트·운송·에너지처럼 시설 자체가 사업이면 시공 실적·선박·발전소 등, 콘텐츠·게임·소프트웨어·플랫폼 회사면 작품·게임·프로그램 화면.
+넣지 않는 사진(하나라도 해당하면 제외): 매출이 작은 부가 서비스·앱 안내(제조·유통사의 고객용 앱 화면 포함), 글자·설명문이 많은 이미지·배너·도표·개념도·인증서, 사옥·전시회·행사·기념식·상품권·사회공헌, 사람·풍경·추상 그림 같은 분위기 사진, 무엇인지 확실하지 않은 사진, 이미 고른 것과 같은 제품.
+주력 제품부터 최대 4장, 서로 다른 제품으로. 확실히 맞는 것만 넣고, 1~2장뿐이거나 하나도 없어도 된다(억지로 채우지 않는다).
+각 사진은 바로 앞 [번호]의 것이다. 먼저 see에 사진에 실제로 보이는 것을 적고, prod에 위 매출 구성 중 해당하는 줄 번호를 적는다. 해당하는 줄이 없으면 고르지 않는다.
+설명(cap)은 18자 이내 제품·사업 이름. 대체글·주변글·메뉴에 없는 모델명·수치는 지어내지 않는다.
+JSON만 출력: {{"pick":[{{"i":번호,"see":"보이는 것 15자 이내","prod":줄 번호,"text_heavy":true/false,"cap":"설명"}}]}}"""
 P_SEG = """사업보고서 「사업의 내용」에서 이 회사의 부문별(또는 제품별) 매출액 표 하나를 옮긴다. 셀은 ' |'와 줄바꿈으로 나뉘어 있고, 병합 셀 때문에 앞 칸이 빠진 행이 있다.
 고르는 순서: ① 여러 연도가 있는 「매출 및 수주상황 — 매출실적」 표 ② 없으면 「주요 제품 및 서비스」의 매출액 표. 종속회사별로 표가 나뉘면 회사 전체(연결) 합계가 있는 표. 부문이 많으면 가장 상위 구분을 쓴다(12행 이내).
 규칙: 숫자는 원문 표기 그대로(쉼표 포함, 음수는 원문 모양 그대로) 문자열로. 계산해서 만든 숫자 금지. 소계 행은 넣지 않는다(상위 구분의 소계만 있는 표면 그 소계를 부문 행으로 쓰고 하위 행은 뺀다). 내부거래·연결조정 행은 adj에. 연간(사업연도 전체) 금액만, 최근 연도부터.
@@ -54,10 +59,28 @@ def _shown(src):
         return None
 
 
-def _photo_one(cl, model, nm, ind, url):
+def _products(con, cc):
+    """→ (AI에게 줄 매출 구성 줄들, 메뉴를 고를 때 쓸 제품 낱말)"""
+    L = []
+    r = con.execute("SELECT json FROM brief_seg WHERE corp_code=? AND json IS NOT NULL", (cc,)).fetchone()
+    if r:
+        g = json.loads(r[0]); t = g["total"][0] or 0
+        L += [(f"{x['seg']} {x['item']}".strip(), x["v"][0] / t * 100 if t and x["v"][0] else 0) for x in g["rows"] if "연결조정" not in x["seg"]]
+    try:
+        b = con.execute(Q_SUM, (cc,)).fetchone(); m = (json.loads(b[0]) if b and b[0] else {}).get("main_products") or []
+        L += [(str(x.get("name") or ""), x.get("revenue_share_pct") or 0) if isinstance(x, dict) else (str(x), 0) for x in (m if isinstance(m, list) else [m])]
+    except Exception:  # noqa
+        pass
+    L = sorted([x for x in L if x[0]], key=lambda x: -float(x[1] or 0))[:12]
+    stop = {"내수", "수출", "국내", "해외", "기타", "제품", "상품", "매출", "사업", "부문", "사업부문", "용역", "서비스", "제조", "판매", "합계", "관련", "포함", "제품매출", "상품매출", "기타매출", "임대", "공사"}
+    w = {y.lower() for x in L for y in re.findall(r"[가-힣A-Za-z]{2,}", x[0])} - stop
+    return "\n".join(f"{i + 1}. {a}" + (f" ({float(p):.0f}%)" if p else "") for i, (a, p) in enumerate(L)), {re.sub(r"(사업부문|사업|부문|제품|판매|제조)$", "", y) or y for y in w if len(y) >= 2}, len(L)
+
+
+def _photo_one(cl, model, nm, ind, url, prod=("", set(), 0)):
     from PIL import Image
     try:
-        d = homepage_img.crawl(url.strip())
+        d = homepage_img.crawl(url.strip(), words={x for x in prod[1] if len(x) >= 2})
     except Exception as e:  # noqa
         return None, f"접속 실패({type(e).__name__})", 0, 0
     if d["blocked"]:
@@ -77,19 +100,20 @@ def _photo_one(cl, model, nm, ind, url):
             break
     if not cand:
         return None, f"사진 후보 없음(쪽 {len(d['pages'])})", 0, 0
-    msg = [{"type": "text", "text": P_PHOTO.format(nm=nm, ind=ind or "")}]
+    msg = [{"type": "text", "text": P_PHOTO.format(nm=nm, ind=ind or "", prod=prod[0] or "(자료 없음 — 업종에 맞는 제품만)")}]
     for i, (c, b) in enumerate(cand):
         msg += [{"type": "text", "text": f"[{i}] 대체글: {c['alt'] or '-'} / 주변글: {c['near'][:90] or '-'} / 메뉴: {c['lab'][:30]}"},
                 {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b}}]
-    r, usd = _ask(cl, model, msg, 500)
-    out, cut = [], 0
+    r, usd = _ask(cl, model, msg, 700)
+    out, cut, used = [], 0, set()
     for p in (r or {}).get("pick", [])[:4]:
         i = p.get("i")
-        if not isinstance(i, int) or not 0 <= i < len(cand):
+        if not isinstance(i, int) or not 0 <= i < len(cand) or i in used or p.get("text_heavy") or (prod[2] and not (isinstance(p.get("prod"), int) and 1 <= p["prod"] <= prod[2])):
             continue
+        used.add(i)
         u = _shown(cand[i][0]["src"])
         if u:
-            out.append({"src": u, "cap": str(p.get("cap") or "")[:24], "page": cand[i][0]["page"]})
+            out.append({"src": u, "cap": str(p.get("cap") or "")[:24], "page": cand[i][0]["page"], "see": str(p.get("see") or "")[:30]})
         else:
             cut += 1
     note = f"후보 {len(cand)} · 선택 {len(out) + cut}" + (f" · 외부 표시 안 됨 {cut}" if cut else "")
@@ -247,7 +271,7 @@ def run(con, n=100, usd=5.0, minutes=None):
             if tx[cc] and not done and cc not in d_s:
                 F[ex.submit(_seg_one, cl, tx[cc][2], rev[cc], tx[cc][0])] = ("매출", t)
             if t["hm_url"] and cc not in d_p:
-                F[ex.submit(_photo_one, cl, "claude-sonnet-5-5", t["corp_name"], t["sector_krx"], t["hm_url"])] = ("사진", t)
+                F[ex.submit(_photo_one, cl, "claude-sonnet-5-5", t["corp_name"], t["sector_krx"], t["hm_url"], _products(con, cc))] = ("사진", t)
         for f in as_completed(F):
             k, t = F[f]; cc = t["corp_code"]
             if sum(cost.values()) > usd or (minutes and time.time() - t0 > minutes * 60):
@@ -267,6 +291,35 @@ def run(con, n=100, usd=5.0, minutes=None):
                 print(f"[부문] {t['corp_name']} | {note} | {x} | " + (f"{v['basis']} {v['years']} 합계 {v['total']} · " + " / ".join(f"{r['seg']}·{r['item']} {r['v'][0]}" for r in v["rows"]) if v else ""), flush=True)
             con.commit()
     print(f"[보강] 대상 {len(T)}사(주소 없음 {sum(not t['hm_url'] for t in T)}) · {C} · 비용 사진 ${cost['사진']:.3f} 매출 ${cost['매출']:.3f}", flush=True)
+
+
+def rephoto(con, names=None, usd=15.0, minutes=150):
+    """사진 다시 고르기(2026-12-28 사용자 '상관 없는 내용이 들어간 경우도 있음'): 매출 구성을 알려 주고 주력 제품 사진만. names 없으면 사진이 있던 회사 + 못 고른 회사 전부.
+    새로 고른 결과가 항상 옛것을 대신함 — 마땅한 것이 없으면 비움"""
+    import anthropic
+    import time
+    t0 = time.time(); _tables(con); cl = anthropic.Anthropic(); T = _target(con, 10 ** 6)
+    old = {r[0]: (r[1], r[2] or "") for r in con.execute("SELECT corp_code, json, note FROM brief_photo")}
+    T = [t for t in T if t["hm_url"] and (t["corp_name"] in names if names else not old.get(t["corp_code"], ("", ""))[1].startswith("v2") and not re.match(r"접속 실패|수집 거부", old.get(t["corp_code"], ("", ""))[1]))]
+    print(f"[재선별] 대상 {len(T)}사", flush=True); cost, C = 0.0, {}
+    with ThreadPoolExecutor(10) as ex:
+        F = {ex.submit(_photo_one, cl, "claude-sonnet-5-5", t["corp_name"], t["sector_krx"], t["hm_url"], _products(con, t["corp_code"])): t for t in T}
+        for f in as_completed(F):
+            t = F[f]
+            if cost > usd or time.time() - t0 > minutes * 60:
+                for g in F:
+                    g.cancel()
+                print("[재선별] 비용·시간 상한 — 여기까지", flush=True); break
+            try:
+                v, note, u, _ = f.result()
+            except Exception as e:  # noqa
+                v, note, u = None, f"오류 {type(e).__name__} {str(e)[:80]}", 0
+            cost += u; o = json.loads(old[t["corp_code"]][0])["photos"] if old.get(t["corp_code"]) and old[t["corp_code"]][0] else []
+            k = ("있음" if o else "없음") + "→" + ("있음" if v else "없음"); C[k] = C.get(k, 0) + 1
+            if not note.startswith("오류"):
+                con.execute("INSERT OR REPLACE INTO brief_photo VALUES (?,?,?,datetime('now'))", (t["corp_code"], json.dumps(v, ensure_ascii=False) if v else None, "v2 " + note)); con.commit()
+            print(f"[재선별] {t['corp_name']} | {note} | 전: {', '.join(p['cap'] for p in o) or '-'} | 후: " + (" / ".join(f"{p['cap']}〔{p['see']}〕" for p in v["photos"]) if v else "-"), flush=True)
+    print(f"[재선별] 완료 {C} · 비용 ${cost:.3f}", flush=True)
 
 
 def view(con, cc):

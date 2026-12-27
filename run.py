@@ -860,6 +860,8 @@ def main():
         __import__("homepage_img").sample(con, a.type.split(":", 1)[1].split(","))
     elif a.job == "rawdump" and a.type.startswith("요약보강:"):   # 2026-12-27 사용자 '수집해봐': 상장사 N곳 사진 주소·부문별 매출 시험(상한 5달러) + 빈 주주표
         _v = a.type.split(":")[1]; _x = __import__("brief_extra"); _x.run(con, 0, usd=36.0, minutes=150) if _v == "전체" else _x.run(con, int(_v), usd=5.0)
+    elif a.job == "rawdump" and a.type.startswith("사진재선별"):   # 2026-12-28 '대동은 트랙터 등이 들어가야 됨': 주력 제품 기준으로 다시(이름을 주면 그 회사만)
+        __import__("brief_extra").rephoto(con, a.type.split(":")[1].split(",") if ":" in a.type else None)
     elif a.job == "rawdump" and a.type == "요약점검":        # 2026-12-27 요약자료 양식을 전 회사로 시험 + 보완한 총차입금 확인
         for nm in ("동광주택", "인스파이어인티그레이티드", "한진부산컨테이너", "이엔에스시티가스", "금호폴리켐"):
             for r in con.execute("SELECT c.corp_name, k.bsns_year, k.fs_div, k.borrowings FROM fin_kpi k JOIN company c USING(corp_code) WHERE c.corp_name LIKE ? AND k.reprt_code='11011' AND k.bsns_year>='2024' ORDER BY 1,2,3", (f"%{nm}%",)):
