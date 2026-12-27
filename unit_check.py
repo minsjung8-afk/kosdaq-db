@@ -138,7 +138,7 @@ def fix_pair(s, log=None):
             return m.group(0)
         r = f"{m.group(1)}{m.group(2)}(약 {v:,.0f}억{m.group(5) or ''})"
         if log is not None:
-            log.append(f"환산 정정 {m.group(0)} → {r}")
+            log.append({"from": m.group(0), "to": r, "ctx": "괄호 환산"})   # build_site 기록 형식(dict)과 같아야 함
         return r
     return _PAIR.sub(f, s) if isinstance(s, str) else s
 

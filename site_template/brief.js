@@ -27,7 +27,7 @@ table{width:100%;border-collapse:collapse;font-size:8.4pt;line-height:1.36;borde
 th{background:#e4e7ed;font-weight:700;padding:.9mm 1.5mm;text-align:center;border-bottom:.6pt solid #9aa3b3}td{padding:.75mm 1.5mm;border-bottom:.4pt solid #d8dce4;vertical-align:top}
 tr{break-inside:avoid}td.n,th.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}td.l{white-space:nowrap}.neg{color:#b3261e}
 tr.t td{font-weight:700;background:#f1f3f7}tr.g td{font-weight:700}td.i{padding-left:4mm}td.i2{padding-left:7mm;color:#4a5160}tr.h td{background:#e4e7ed;font-weight:700}
-.kv th{width:20mm;text-align:left;white-space:nowrap}.kv td{width:73mm}.two{display:grid;grid-template-columns:1fr 1fr;gap:4mm;align-items:start}
+.kv th{width:20mm;text-align:left;white-space:nowrap}.kv td{width:73mm}.pl{table-layout:fixed;font-size:8pt;border-top:0}.pl td{padding:.5mm 1.5mm}.pl tr.r td{color:#5a6272}.pl .n{text-align:center}.pl tr.hd th{padding:.6mm 1.5mm;border-top:.6pt solid #9aa3b3}.pl tr.hd th:first-child{text-align:left}.two{display:grid;grid-template-columns:1fr 1fr;gap:4mm;align-items:start}
 .cur{background:#f7f3e6}.src{font-size:7.6pt;color:#5a6272;line-height:1.4;margin-top:1mm}.ph{display:grid;grid-template-columns:repeat(4,1fr);gap:2.5mm;margin:1.5mm 0}
 .ph figure{margin:0;break-inside:avoid}.ph .im{height:30mm;border:.5pt solid #cfd5df;background:#f5f6f8;display:flex;align-items:center;justify-content:center;overflow:hidden}.ph img{max-width:100%;max-height:100%;object-fit:contain}.ph .cv img{width:100%;height:100%;object-fit:cover}
 .ph figcaption{font-size:7.8pt;text-align:center;margin-top:.8mm;line-height:1.3}ul{margin:0;padding-left:4.2mm}li{margin-bottom:.9mm}
@@ -38,20 +38,23 @@ svg{display:block;width:100%;height:auto;border:.5pt solid #d4d9e2}.pb{break-bef
 
   const tick = m => { const p = Math.pow(10, Math.floor(Math.log10(m || 1))); return [1, 2, 2.5, 5, 10].map(k => k * p).find(k => k >= m) || m; };
 
-  /* 매출·영업이익 막대 */
-  function chartPL(rows) {
-    const w = 700, h = 218, L = 10, R = 10, T = 30, B = 24, n = rows.length, gw = (w - L - R) / n;
-    const mx = Math.max(...rows.map(r => r.rev || 0), 1), mo = Math.max(...rows.map(r => Math.abs(r.op || 0)), 1), hasNeg = rows.some(r => r.op < 0), base = h - B - (hasNeg ? 34 : 0), H = base - T - 14;
-    let g = `<svg viewBox="0 0 ${w} ${h}" font-family="inherit" font-size="11">`;
-    g += `<rect x="12" y="8" width="9" height="9" fill="#33507d"/><text x="25" y="16.5" fill="#3b4353">매출액(억원)</text><rect x="106" y="8" width="9" height="9" fill="#2b8a6b"/><text x="119" y="16.5" fill="#3b4353">영업이익(억원, 다른 눈금)</text>`;
-    g += `<line x1="${L}" x2="${w - R}" y1="${base}" y2="${base}" stroke="#8b94a5"/>`;
+  /* 매출액·영업이익·EBITDA 막대 + 바로 아래 숫자 표(막대와 열을 맞춤). sets = [{name, rows}] 첫 번째가 그래프 기준 */
+  const PLC = { rev: '#33507d', op: '#2b8a6b', eb: '#c98a2b' };
+  function chartPL(sets) {
+    const rows = sets[0].rows, w = 700, h = 176, L = 126, R = 0, T = 22, B = 6, n = rows.length, gw = (w - L - R) / n, F = ['op', 'eb'];
+    const mx = Math.max(...rows.map(r => r.rev || 0), 1), pv = rows.flatMap(r => F.map(k => r[k]).filter(v => v != null)), mo = Math.max(...pv.map(Math.abs), 1), lo = Math.max(...pv.map(v => -v), 0);
+    const A = h - T - B, H = A / (1 + .5 * lo / mo), p = .5 * H / mo, base = T + H, bw = Math.min(gw * .22, 30);
+    let g = `<svg viewBox="0 0 ${w} ${h}" font-family="inherit" font-size="10.5" style="border-bottom:0"><text x="8" y="15" fill="#5a6272">영업이익·EBITDA는 매출액과 다른 눈금</text><line x1="${L}" x2="${w}" y1="${base}" y2="${base}" stroke="#8b94a5"/>`;
     rows.forEach((r, i) => {
-      const x = L + i * gw, bw = Math.min(gw * .3, 46), c = x + gw / 2;
-      if (r.rev != null) { const hh = r.rev / mx * H; g += `<rect x="${c - bw - 2}" y="${base - hh}" width="${bw}" height="${hh}" fill="#33507d"/><text x="${c - bw / 2 - 2}" y="${base - hh - 4}" text-anchor="middle" fill="#33507d">${N(r.rev)}</text>`; }
-      if (r.op != null) { const s = r.op < 0 ? 26 : H * .5, hh = Math.max(Math.abs(r.op) / mo * s, 1.5), y = r.op < 0 ? base : base - hh, col = r.op < 0 ? '#b3261e' : '#2b8a6b'; g += `<rect x="${c + 2}" y="${y}" width="${bw}" height="${hh}" fill="${col}"/><text x="${c + bw / 2 + 2}" y="${r.op < 0 ? base - 4 : y - 4}" text-anchor="middle" fill="${col}">${N(r.op)}</text>`; }
-      g += `<text x="${c}" y="${h - 8}" text-anchor="middle" fill="#3b4353">${E(r.label)}</text>`;
+      const c = L + i * gw + gw / 2;
+      if (r.rev != null) g += `<rect x="${c - bw * 1.5 - 3}" y="${base - r.rev / mx * H}" width="${bw}" height="${r.rev / mx * H}" fill="${PLC.rev}"/>`;
+      F.forEach((k, m) => { const v = r[k], x = c - bw / 2 + m * (bw + 3); if (v == null) g += `<text x="${x + bw / 2}" y="${base - 4}" text-anchor="middle" fill="#8b94a5" font-size="9">N/A</text>`; else { const hh = Math.max(Math.abs(v) * p, 1.2); g += `<rect x="${x}" y="${v < 0 ? base : base - hh}" width="${bw}" height="${hh}" fill="${PLC[k]}"/>`; } });
     });
-    return g + '</svg>';
+    const sw = k => `<i style="display:inline-block;width:2.4mm;height:2.4mm;margin-right:1.2mm;background:${PLC[k]}"></i>`, lab = rows.map(r => r.label);
+    const cell = v => v == null ? '<td class="n">N/A</td>' : `<td class="n${v < 0 ? ' neg' : ''}">${N(v)}</td>`, pct = (a, b) => a == null || !b ? '<td class="n">N/A</td>' : `<td class="n${a < 0 ? ' neg' : ''}">${a < 0 ? '(' + (-a / b * 100).toFixed(1) + ')' : (a / b * 100).toFixed(1)}</td>`;
+    const tb = (S, i) => { const M = lab.map(l => S.rows.find(r => r.label === l) || {}), row = (t, f, c) => `<tr class="${c || ''}"><td>${t}</td>${M.map(f).join('')}</tr>`;
+      return `<tr class="hd"><th>${S.name} (억원)</th>${lab.map(l => `<th class="n">${E(l)}</th>`).join('')}</tr>` + row((i ? '' : sw('rev')) + '매출액', r => cell(r.rev), 'g') + row((i ? '' : sw('op')) + '영업이익', r => cell(r.op), 'g') + row('영업이익률(%)', r => pct(r.op, r.rev), 'r') + row((i ? '' : sw('eb')) + 'EBITDA', r => cell(r.eb), 'g') + row('EBITDA 마진(%)', r => pct(r.eb, r.rev), 'r'); };
+    return g + `</svg><table class="pl"><colgroup><col style="width:18%">${lab.map(() => `<col style="width:${82 / n}%">`).join('')}</colgroup>${sets.map(tb).join('')}</table>`;
   }
   /* 차입금 추이: 유동·비유동 누적 막대 + 순차입금 */
   function chartDebt(cols) {
@@ -121,7 +124,7 @@ svg{display:block;width:100%;height:auto;border:.5pt solid #d4d9e2}.pb{break-bef
     const K = d.kpi || {}, base = K.OFS && K.OFS.length ? 'OFS' : 'CFS', FL = [base, base === 'OFS' ? 'CFS' : null].filter(f => f && (d.ibk_fin || {})[f]);
     const o2 = base === 'OFS' ? K.CFS || [] : [], La = o2.filter(r => r.kind === 'annual').slice(-1)[0] || {}, Za = o2[o2.length - 1] || {}, sub = t => o2.length ? `<small>연결 ${t}</small>` : '', kr = K[base] || [], ann = kr.filter(r => r.kind === 'annual'), L = ann[ann.length - 1] || {}, Z = kr[kr.length - 1] || {};
     const unl = c.market === 'UNLISTED', date = o.date || new Date().toLocaleDateString('sv');
-    const trend = f => { const A = ((d.annual5 || {})[f] || ((K[f] || []).filter(r => r.kind === 'annual'))).map(r => ({ label: r.bsns_year, rev: r.revenue, op: r.op_income })); const q = (K[f] || []).slice(-1)[0]; if (q && q.kind === 'interim') A.push({ label: q.label + ' 누적', rev: q.revenue, op: q.op_income }); return A; };
+    const trend = f => { const A = ((d.annual5 || {})[f] || ((K[f] || []).filter(r => r.kind === 'annual'))).map(r => ({ label: r.bsns_year, rev: r.revenue, op: r.op_income, eb: r.ebitda })); const q = (K[f] || []).slice(-1)[0]; if (q && q.kind === 'interim') A.push({ label: q.label + ' 누적', rev: q.revenue, op: q.op_income, eb: q.ebitda }); return A; };
     const kv = [['대표이사', c.ceo_nm], ['설립일', DT(c.est_dt)], [unl ? '상장 여부' : '상장일', unl ? '비상장' : DT(c.listed_dt)], ['결산월', c.acc_mt ? c.acc_mt + '월' : null], ['업종', s.industry || c.sector_krx], ['홈페이지', c.hm_url], ['본점', c.adres], ['감사의견', a ? `${a.bsns_year} ${a.adt_opinion || '-'} (${a.adtor || '-'})` : null], ['신용등급', rt ? `${rt.grade}${rt.outlook ? ' ' + rt.outlook : ''} (${rt.agency}, ${rt.disc_dt})` : '유효 공시등급 없음'], [unl ? '' : '시가총액', unl ? '' : `${W(ps.mcap)} (${ps.asof || '-'})`]];
     let kvh = ''; for (let i = 0; i < kv.length; i += 2) kvh += `<tr>${[kv[i], kv[i + 1]].map(x => x && x[0] ? `<th>${x[0]}</th><td>${E(x[1] || '-')}</td>` : '<th></th><td></td>').join('')}</tr>`;
     const prod = (s.main_products || []).filter(p => p && p.name);
@@ -133,7 +136,7 @@ svg{display:block;width:100%;height:auto;border:.5pt solid #d4d9e2}.pb{break-bef
       return R.length ? `<table><tr><th>보고자</th><th class="n">보유비율</th><th class="n">직전 대비</th><th>보고일</th><th>사유</th></tr>${R.map(r => `<tr><td>${E(r.repror)}</td><td class="n">${r.stkrt.toFixed(2)}%</td><td class="n">${r.stkrt_irds == null ? '-' : (r.stkrt_irds > 0 ? '+' : '') + r.stkrt_irds.toFixed(2) + '%p'}</td><td class="l">${E(r.rcept_dt)}</td><td>${E(cut(String(r.report_resn || '').replace(/\s+/g, ' '), 60))}</td></tr>`).join('')}</table><div class="src">사업보고서 주주표가 수집되지 않아 대량보유보고(5% 이상, 특별관계자 포함) 기준으로 표시</div>` : '<p>사업보고서 주주 정보 없음 — 감사보고서 주석 또는 주주명부로 확인 필요</p>'; })();
     h += `<h2>3. 사업 내용</h2>${s.business_model ? `<p>${E(s.business_model)}</p>` : ''}`;
     if ((o.photos || []).length) h += `<h3>주요 제품·사업 <small>${E(o.photoSrc || '회사 홈페이지')}</small></h3><div class="ph">${o.photos.slice(0, 4).map(p => `<figure><div class="im${p.cover ? ' cv' : ''}"><img src="${E(p.src)}" alt="" onerror="this.parentNode.textContent='사진 자리'"></div><figcaption>${E(p.cap)}</figcaption></figure>`).join('')}</div>`;
-    const ft = trend('CFS').length ? 'CFS' : 'OFS', T = trend(ft); if (T.length) h += `<h3>매출·수익 추이 <small>${FS[ft]} 기준</small></h3>${chartPL(T)}`;
+    const PS = [base, ...['OFS', 'CFS'].filter(f => f !== base)].map(f => ({ name: FS[f], rows: trend(f) })).filter(x => x.rows.length); if (PS.length) h += `<div style="break-inside:avoid"><h3>매출·수익 추이 <small>그래프는 ${PS[0].name} 기준, EBITDA = 영업이익 + 상각비</small></h3>${chartPL(PS)}</div>`;
     if (o.seg) h += `<h3>사업부문별 매출액 <small>${E(o.seg.note || '')}</small></h3><table><tr>${o.seg.cols.map((x, i) => `<th class="${i > 1 ? 'n' : ''}">${E(x)}</th>`).join('')}</tr>${o.seg.rows.map(r => `<tr class="${/합계|총계/.test(r[0]) ? 't' : ''}">${r.map((x, i) => `<td class="${i > 1 ? 'n' : ''}">${E(x)}</td>`).join('')}</tr>`).join('')}</table>`;
     else if (prod.length) h += `<h3>주요 제품·매출비중</h3><table><tr><th>제품·부문</th><th class="n">매출비중</th><th>비고</th></tr>${prod.slice(0, 7).map(p => `<tr><td>${E(p.name)}</td><td class="n">${p.revenue_share_pct == null ? '-' : p.revenue_share_pct + '%'}</td><td>${E(p.note || '')}</td></tr>`).join('')}</table>`;
     const bl = [['주요 고객', (s.major_customers || []).join(', ')], ['경쟁·시장지위', s.competition || s.market_position], ['생산·가동률', s.capacity_utilization], ['신규사업·투자', s.new_business]].filter(x => x[1]);

@@ -858,6 +858,10 @@ def main():
         __import__("da_guard").accept_values(con)             # 12-27 승인 13칸 중 출처 꼬리표가 달라 남은 8칸
         con.commit(); __import__("da_guard").check(con)
         __import__("homepage_img").sample(con, a.type.split(":", 1)[1].split(","))
+    elif a.job == "rawdump" and a.type.startswith("차입확인:"):   # 2026-12-27 이름으로 저장된 총차입금 확인(읽기 전용)
+        for nm in a.type[5:].split(","):
+            for r in con.execute("SELECT c.corp_name, k.bsns_year, k.reprt_code, k.fs_div, k.borrowings FROM kpi k JOIN company c USING(corp_code) WHERE c.corp_name LIKE ? AND k.reprt_code='11011' AND k.bsns_year>='2024' ORDER BY 1,2,4", (f"%{nm}%",)):
+                print("[차입확인]", *r[:4], "-" if r[4] is None else f"{r[4] / 1e8:,.1f}억", flush=True)
     elif a.job == "rawdump" and a.type.startswith("견본:"):   # 2026-12-27 요약자료 시안용: 사이트에 공개된 회사 데이터 + 홈페이지 사진 주소·설명 + 사업보고서 매출 표를 로그로
         __import__("homepage_img").dump(con, a.type.split(":", 1)[1].split(","))
     elif a.job == "rawdump" and a.type == "보류목록":        # 2026-12-27: 상각비 안전장치가 보류한 칸 전체 목록(읽기 전용)
