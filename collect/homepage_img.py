@@ -1,0 +1,111 @@
+"""회사 홈페이지의 제품·사업 사진 후보 수집 — 2026-12-27 사용자 '사업내용에 제품현황 사진도'. 요약자료 시안용 시험.
+robots.txt를 지키고, 회사당 최대 14쪽·사진 24장. 사이트 값은 바꾸지 않으며 결과는 실행 산출물(unlisted_candidates.zip, 비공개)로만 남긴다."""
+import json
+import re
+import time
+import urllib.robotparser as rp
+import zipfile
+from pathlib import Path
+from urllib.parse import urljoin, urlparse
+
+import requests
+from bs4 import BeautifulSoup
+
+UA = "Mozilla/5.0 (compatible; kosdaq-db/1.0)"
+KW = re.compile(r"제품|상품|브랜드|사업|서비스|솔루션|포트폴리오|작품|product|business|brand|solution|service|portfolio|content", re.I)
+BAD = re.compile(r"logo|icon|ico_|btn|arrow|bullet|banner_?close|sns|facebook|youtube|instagram|blog|kakao|favicon|quick|top_|footer|header|gnb|bg_|blank|loading|qr|certi|award|ceo|map", re.I)
+
+
+def _get(s, u, **k):
+    return s.get(u, timeout=15, headers={"User-Agent": UA, "Accept-Language": "ko"}, **k)
+
+
+def crawl(url, pages=14, imgs=24):
+    s = requests.Session()
+    if not re.match(r"https?://", url):
+        url = "https://" + url
+    try:
+        r = _get(s, url)
+    except Exception:  # noqa
+        url = url.replace("https://", "http://"); r = _get(s, url)
+    base = r.url; host = urlparse(base).netloc.replace("www.", "")
+    rb = rp.RobotFileParser()
+    try:
+        t = _get(s, urljoin(base, "/robots.txt")); rb.parse(t.text.splitlines() if t.ok and "<html" not in t.text[:300].lower() else [])
+    except Exception:  # noqa
+        rb.parse([])
+    ok = lambda u: rb.can_fetch("kosdaq-db", u)
+    if not ok(base):
+        return {"base": base, "blocked": True, "pages": [], "imgs": []}
+    seen, queue, found, log = {base}, [(base, "첫 화면", r)], {}, []
+    while queue and len(log) < pages:
+        u, lab, resp = queue.pop(0)
+        try:
+            resp = resp or _get(s, u)
+            if "html" not in resp.headers.get("content-type", ""):
+                continue
+            if not resp.encoding or resp.encoding.lower() == "iso-8859-1":
+                resp.encoding = resp.apparent_encoding
+            b = BeautifulSoup(resp.text, "html.parser")
+        except Exception as e:  # noqa
+            log.append([u, lab, f"실패 {str(e)[:60]}"]); continue
+        title = b.title.get_text(strip=True)[:60] if b.title else ""
+        log.append([u, lab, title])
+        m = re.search(r"location(?:\.href)?\s*=\s*['\"]([^'\"]+)", resp.text[:3000]) if len(resp.text) < 4000 else None
+        mr = b.find("meta", attrs={"http-equiv": re.compile("refresh", re.I)})
+        j = m.group(1) if m else (re.sub(r".*url=", "", mr.get("content", ""), flags=re.I).strip("'\" ") if mr else None)
+        if j:
+            v = urljoin(resp.url, j)
+            if v not in seen and ok(v):
+                seen.add(v); queue.insert(0, (v, lab, None))
+        for im in b.find_all("img"):
+            src = im.get("data-src") or im.get("data-original") or im.get("src") or ""
+            if not src or src.startswith("data:") or BAD.search(src.rsplit("/", 1)[-1]) or not re.search(r"\.(jpe?g|png|webp)", src, re.I):
+                continue
+            v = urljoin(resp.url, src)
+            near = im.find_parent(["li", "a", "figure", "div"])
+            cap = (im.get("alt") or "").strip() or (near.get_text(" ", strip=True)[:60] if near else "")
+            found.setdefault(v, {"src": v, "alt": (im.get("alt") or "").strip()[:80], "near": (near.get_text(" ", strip=True)[:120] if near else ""), "cap": cap[:80], "page": resp.url, "lab": lab, "title": title})
+        for a in b.find_all("a", href=True):
+            v = urljoin(resp.url, a["href"]).split("#")[0]; t = a.get_text(" ", strip=True)[:40]
+            if urlparse(v).netloc.replace("www.", "") != host or v in seen or re.search(r"\.(pdf|zip|jpe?g|png|hwp|xlsx?)$|login|javascript|mailto", v, re.I):
+                continue
+            if KW.search(t) or KW.search(urlparse(v).path):
+                seen.add(v)
+                if ok(v):
+                    queue.append((v, t, None))
+        time.sleep(0.5)
+    out = []
+    cand = sorted(found.values(), key=lambda x: (x["lab"] == "첫 화면", not x["alt"]))
+    for c in cand:
+        if len(out) >= imgs:
+            break
+        if not ok(c["src"]):
+            continue
+        try:
+            g = _get(s, c["src"])
+            if g.ok and 12000 < len(g.content) < 6_000_000 and "image" in g.headers.get("content-type", "image"):
+                c["bytes"] = g.content; out.append(c)
+        except Exception:  # noqa
+            continue
+        time.sleep(0.2)
+    return {"base": base, "blocked": False, "pages": log, "imgs": out}
+
+
+def sample(con, stocks):
+    z = zipfile.ZipFile(Path("unlisted_candidates.zip"), "w")
+    for sc in stocks:
+        r = con.execute("SELECT corp_name, hm_url FROM company WHERE stock_code=?", (sc,)).fetchone()
+        if not r or not r[1]:
+            print(f"[홈페이지] {sc} 주소 없음", flush=True); continue
+        try:
+            d = crawl(r[1].strip())
+        except Exception as e:  # noqa
+            print(f"[홈페이지] {r[0]} {r[1]} 접속 실패 {str(e)[:100]}", flush=True); continue
+        for i, c in enumerate(d["imgs"]):
+            c["file"] = f"{sc}/{i:02d}" + (re.search(r"\.(jpe?g|png|webp)", c["src"], re.I).group(0).lower()); z.writestr(c["file"], c.pop("bytes"))
+        z.writestr(f"{sc}/index.json", json.dumps({"name": r[0], **d}, ensure_ascii=False, indent=1))
+        print(f"[홈페이지] {r[0]} {d['base']} 막힘={d['blocked']} 쪽 {len(d['pages'])} · 사진 {len(d['imgs'])}", flush=True)
+        for p in d["pages"]:
+            print("    ", " | ".join(str(x)[:90] for x in p), flush=True)
+    z.close()
