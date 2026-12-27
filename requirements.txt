@@ -6,3 +6,4 @@ playwright
 openpyxl
 pymupdf
 pdfminer.six
+Pillow

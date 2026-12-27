@@ -1,0 +1,270 @@
+"""요약자료 보강 — 2026-12-27 사용자 '수집해봐'(상장사 100곳 시험): ① 홈페이지 제품·사업 사진 주소 ② 사업부문별 매출액 ③ 비어 있는 주주표 다시 받기
+사진: 파일은 저장하지 않고 주소·설명만 저장(회사 저작물이라 출력할 때 원래 주소에서 불러오고 출처 표시). robots.txt 준수(homepage_img.crawl).
+매출: AI가 옮긴 숫자를 그대로 믿지 않음 — ⓐ 숫자가 원문에 있는가 ⓑ 부문 합 = 합계 ⓒ 합계 = DB 매출액(연결·별도) 세 가지를 코드로 확인한 것만 저장."""
+import base64
+import io
+import json
+import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import urlparse
+
+import requests
+
+import homepage_img
+from common import dart_get, to_num, ztext
+from da_ai import PRICES, _think
+
+SITE = "https://kosdaq-db.pages.dev/"
+P_PHOTO = """회사 '{nm}'({ind}) 홈페이지에서 모은 사진들이다. 여신 심사용 회사 요약자료의 '주요 제품·사업' 칸에 넣을 사진을 최대 4장 고른다.
+고르는 순서: ① 회사가 만드는 제품·판매 상품 ② 공장·설비·시공 실적·운영 시설 ③ 대표 콘텐츠·서비스 화면.
+고르지 않음: 글자 위주 배너·포스터·인증서·조직도·도표·로고, 회사와 무관해 보이는 배경·인물·풍경 사진, 같은 대상을 찍은 중복, 무엇인지 알 수 없는 사진. 맞는 것이 없으면 빈 목록.
+설명(cap)은 함께 준 대체글·주변글·메뉴 이름에 적힌 제품·사업 이름으로 18자 이내. 거기에 없는 모델명·수치는 지어내지 말고, 이름을 알 수 없으면 사진에 보이는 것을 일반 명사로 적는다.
+JSON만 출력: {{"pick":[{{"i":번호,"cap":"설명"}}]}}"""
+P_SEG = """사업보고서 「사업의 내용」에서 이 회사의 부문별(또는 제품별) 매출액 표 하나를 옮긴다. 셀은 ' |'와 줄바꿈으로 나뉘어 있고, 병합 셀 때문에 앞 칸이 빠진 행이 있다.
+고르는 순서: ① 여러 연도가 있는 「매출 및 수주상황 — 매출실적」 표 ② 없으면 「주요 제품 및 서비스」의 매출액 표. 종속회사별로 표가 나뉘면 회사 전체(연결) 합계가 있는 표. 부문이 많으면 가장 상위 구분을 쓴다(12행 이내).
+규칙: 숫자는 원문 표기 그대로(쉼표 포함, 음수는 원문 모양 그대로) 문자열로. 계산해서 만든 숫자 금지. 소계 행은 넣지 않는다(상위 구분의 소계만 있는 표면 그 소계를 부문 행으로 쓰고 하위 행은 뺀다). 내부거래·연결조정 행은 adj에. 연간(사업연도 전체) 금액만, 최근 연도부터.
+JSON만 출력: {"unit":"원|천원|백만원|억원","years":[최근 연도부터 표에 있는 연간 열 수만큼 1,2,3],"rows":[{"seg":"부문","item":"품목·하위 구분 또는 빈칸","v":["최근","직전","전전"]}],"adj":["..."] 또는 null,"total":["최근","직전","전전"]}
+표가 없으면 {"rows":[]}"""
+
+
+def _tables(con):
+    con.execute("CREATE TABLE IF NOT EXISTS brief_photo (corp_code TEXT PRIMARY KEY, json TEXT, note TEXT, at TEXT)")
+    con.execute("CREATE TABLE IF NOT EXISTS brief_seg (corp_code TEXT PRIMARY KEY, bsns_year TEXT, rcept_no TEXT, json TEXT, note TEXT, at TEXT)")
+
+
+def _ask(cl, model, content, mt):
+    m = cl.messages.create(model=model, **_think(model), max_tokens=mt, messages=[{"role": "user", "content": content}])
+    p = PRICES[model]; usd = (m.usage.input_tokens * p[0] + m.usage.output_tokens * p[1]) / 1e6
+    t = "".join(b.text for b in m.content if getattr(b, "type", "") == "text"); j = re.search(r"\{.*\}", t, re.S)
+    try:
+        return json.loads(j.group(0)) if j else None, usd
+    except ValueError:
+        return None, usd
+
+
+# ── 사진 ─────────────────────────────────────────────
+def _shown(src):
+    """사이트(https)에서 불러도 보이는 주소인지: http만 되는 주소와 외부 표시 차단을 걸러냄 → 쓸 주소 또는 None"""
+    u = re.sub(r"^http://", "https://", src)
+    try:
+        g = requests.get(u, timeout=15, headers={"User-Agent": "Mozilla/5.0 (compatible; kosdaq-db/1.0)", "Referer": SITE})
+        return u if g.ok and len(g.content) > 8000 and "image" in g.headers.get("content-type", "") and "same-" not in g.headers.get("cross-origin-resource-policy", "") else None
+    except Exception:  # noqa
+        return None
+
+
+def _photo_one(cl, model, nm, ind, url):
+    from PIL import Image
+    try:
+        d = homepage_img.crawl(url.strip())
+    except Exception as e:  # noqa
+        return None, f"접속 실패({type(e).__name__})", 0, 0
+    if d["blocked"]:
+        return None, "수집 거부(robots)", 0, 0
+    cand, seen = [], set()
+    for c in d["imgs"]:
+        try:
+            im = Image.open(io.BytesIO(c["bytes"])).convert("RGB")
+        except Exception:  # noqa
+            continue
+        w, h = im.size; key = (w, h, len(c["bytes"]))
+        if w < 240 or h < 150 or w / h > 3.6 or h / w > 2.2 or key in seen:
+            continue
+        seen.add(key); im.thumbnail((420, 420)); b = io.BytesIO(); im.save(b, "JPEG", quality=80)
+        cand.append((c, base64.b64encode(b.getvalue()).decode()))
+        if len(cand) >= 14:
+            break
+    if not cand:
+        return None, f"사진 후보 없음(쪽 {len(d['pages'])})", 0, 0
+    msg = [{"type": "text", "text": P_PHOTO.format(nm=nm, ind=ind or "")}]
+    for i, (c, b) in enumerate(cand):
+        msg += [{"type": "text", "text": f"[{i}] 대체글: {c['alt'] or '-'} / 주변글: {c['near'][:90] or '-'} / 메뉴: {c['lab'][:30]}"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b}}]
+    r, usd = _ask(cl, model, msg, 500)
+    out, cut = [], 0
+    for p in (r or {}).get("pick", [])[:4]:
+        i = p.get("i")
+        if not isinstance(i, int) or not 0 <= i < len(cand):
+            continue
+        u = _shown(cand[i][0]["src"])
+        if u:
+            out.append({"src": u, "cap": str(p.get("cap") or "")[:24], "page": cand[i][0]["page"]})
+        else:
+            cut += 1
+    note = f"후보 {len(cand)} · 선택 {len(out) + cut}" + (f" · 외부 표시 안 됨 {cut}" if cut else "")
+    return ({"host": urlparse(d["base"]).netloc.replace("www.", ""), "photos": out} if out else None), note, usd, len(cand)
+
+
+# ── 부문별 매출 ───────────────────────────────────────
+def _seg_text(tx):
+    """매출 표가 있을 만한 구간만: 「매출 및 수주상황」 제목(표가 뒤따르는 것) 뒤 9천자 + 「주요 제품」 뒤 4천자"""
+    dens = lambda h, n: len(re.findall(r"\d{1,3}(?:,\d{3})+", tx[h:h + n]))
+    a = [m.start() for m in re.finditer(r"매출\s*및\s*수주\s*상황|매출\s*실적|매출에\s*관한\s*사항", tx)]
+    b = [m.start() for m in re.finditer(r"주요\s*제품\s*(?:및\s*서비스|등의?\s*(?:현황|매출)|,?\s*서비스)|부문별\s*(?:매출|재무)", tx)]
+    out = []
+    if a:
+        h = max(a, key=lambda x: (min(dens(x, 5000), 40), -x)); out.append(tx[h:h + 9000])
+    if b:
+        h = max(b, key=lambda x: (min(dens(x, 3000), 20), -x)); out.append(tx[h:h + 4000])
+    return "\n\n=====\n\n".join(out)
+
+
+def _num(s):
+    s = str(s or "").strip()
+    if s in ("", "-", "–", "—"):
+        return 0.0
+    neg = bool(re.match(r"^[(\-△▲−]", s)); t = re.sub(r"[^\d.]", "", s)
+    return (-1 if neg else 1) * float(t) if t and t.count(".") < 2 else None
+
+
+def seg_check(j, txt, rev, year):
+    """→ (저장할 값, 사유). rev = {'CFS': {연도: 매출}, 'OFS': {...}}"""
+    if not j or not j.get("rows"):
+        return None, "표 없음"
+    mul = {"원": 1, "천원": 1e3, "백만원": 1e6, "억원": 1e8}.get(j.get("unit")); T = [_num(x) for x in j.get("total") or []]
+    if not mul or not T or not T[0]:
+        return None, "단위·합계 없음"
+    rows, adj = j["rows"], j.get("adj") or []
+    if len(rows) > 16:
+        return None, "행 과다"
+    flat = [v for r in rows for v in r.get("v", [])] + list(adj) + list(j["total"])
+    nt = set(re.findall(r"\d[\d,]*(?:\.\d+)?", txt))
+    miss = [v for v in flat if re.search(r"\d", str(v)) and re.sub(r"[^\d.,]", "", str(v)).strip(".,") not in nt]
+    if miss:
+        return None, f"원문에 없는 숫자 {miss[:2]}"
+    keep, base = [], None
+    for k in range(min(3, len(T))):
+        if not T[k]:
+            break
+        vs = [_num((r.get("v") or [])[k]) if k < len(r.get("v") or []) else 0.0 for r in rows]
+        if any(v is None for v in vs):
+            break
+        s = sum(vs) + (_num(adj[k]) or 0.0 if k < len(adj) else 0.0)
+        if abs(s - T[k]) > max(abs(T[k]) * .003, len(rows)):
+            if k == 0:
+                return None, f"부문 합 {s:,.0f} ≠ 합계 {T[k]:,.0f}"
+            break
+        y = str(int(year) - k); hit = [f for f in ("CFS", "OFS") if rev.get(f, {}).get(y) and abs(T[k] * mul / rev[f][y] - 1) < .01]
+        if k == 0:
+            if not hit:
+                return None, "합계 ≠ DB 매출 " + "/".join(f"{f} {rev[f][y] / 1e8:,.0f}억" for f in rev if rev[f].get(y)) + f" (표 {T[k] * mul / 1e8:,.0f}억)"
+            base = hit[0]
+        elif base not in hit and rev.get(base, {}).get(y):
+            break                                              # 그 연도 합계가 DB와 다르면(재작성 등) 그 열부터 버림
+        keep.append(y)
+    if not keep:
+        return None, "합계 확인 불가"
+    n = len(keep); E = lambda v: None if v is None else round(v * mul / 1e8, 1)
+    R = [{"seg": str(r.get("seg") or "")[:30], "item": str(r.get("item") or "")[:36], "v": [E(_num(r["v"][k]) if k < len(r["v"]) else None) for k in range(n)]} for r in rows]
+    if any(_num(x) for x in adj[:n]):
+        R.append({"seg": "내부거래·연결조정", "item": "", "v": [E(_num(adj[k]) if k < len(adj) else None) for k in range(n)]})
+    return {"basis": base, "years": keep, "rows": R, "total": [E(T[k]) for k in range(n)]}, "확인"
+
+
+def _seg_one(cl, tx, rev, year):
+    txt = _seg_text(tx); usd = 0
+    if len(txt) < 300:
+        return None, "매출 구간 없음", 0, "-"
+    why = ""
+    for md in ("claude-haiku-5-5", "claude-sonnet-5-5"):       # 싼 모델로 먼저, 검산에 걸린 것만 상위 모델로 한 번 더
+        j, u = _ask(cl, md, P_SEG + f"\n사업연도: {year}\n\n" + txt, 2500); usd += u
+        v, w = seg_check(j, txt, rev, year)
+        if v:
+            return v, "확인", usd, md.split("-")[1]
+        why += ("" if not why else " → ") + w
+    return None, why, usd, "-"
+
+
+# ── 주주표 ───────────────────────────────────────────
+def fill_holders(con):
+    """상장사 중 최대주주 현황이 한 건도 없는 회사를 DART에서 다시 받음(AI 비용 없음). 기재정정 등으로 최신 연도가 비면 직전 연도까지"""
+    L = con.execute("""SELECT c.corp_code, c.corp_name, (SELECT MAX(bsns_year) FROM business b WHERE b.corp_code=c.corp_code) y FROM company c
+                       WHERE c.stock_code IS NOT NULL AND length(c.stock_code)=6 AND c.corp_name NOT LIKE '%스팩%' AND c.corp_name NOT LIKE '%기업인수목적%'
+                       AND NOT EXISTS (SELECT 1 FROM shareholder s WHERE s.corp_code=c.corp_code)""").fetchall()
+    ok, no, why = 0, [], {}
+    for r in L:
+        y0 = int(r["y"] or 2025); got = False; w = ""
+        for y in (y0, y0 - 1):
+            try:
+                js = dart_get("hyslrSttus", corp_code=r["corp_code"], bsns_year=str(y), reprt_code="11011")
+            except Exception as e:  # noqa
+                w = str(e)[:50]
+                if "한도" in w or "020" in w:
+                    print("[주주표] DART 한도 — 중단", flush=True); return
+                continue
+            for x in js.get("list", []):
+                con.execute("INSERT OR REPLACE INTO shareholder VALUES (?,?,?,?,?,?,?,?)", (r["corp_code"], str(y), x.get("nm"), x.get("relate"), x.get("stock_knd"),
+                            to_num(x.get("bsis_posesn_stock_co")), to_num(x.get("trmend_posesn_stock_co")), to_num(x.get("trmend_posesn_stock_qota_rt"))))
+                got = True
+            if got:
+                break
+        con.commit(); ok += got
+        if not got:
+            no.append(r["corp_name"]); why[w or "빈 응답"] = why.get(w or "빈 응답", 0) + 1
+    print(f"[주주표] 비어 있던 {len(L)}사 중 {ok}사 채움 · 남음 {len(no)} {why} · 예) {', '.join(no[:30])}", flush=True)
+
+
+def _target(con, n):
+    """시가총액 상위 40% + 나머지는 시총 순위에서 고르게(소형사 포함) — 대형사만 보면 성공률이 부풀려짐"""
+    L = [dict(r) for r in con.execute("""SELECT c.corp_code, c.corp_name, c.stock_code, c.hm_url, c.sector_krx FROM company c JOIN price_summary p USING(stock_code)
+         WHERE p.mcap IS NOT NULL AND c.corp_name NOT LIKE '%스팩%' AND c.corp_name NOT LIKE '%기업인수목적%' ORDER BY p.mcap DESC""")]
+    a = int(n * .4); rest = L[a:]; m = n - a; pick = L[:a] + [rest[int(i * len(rest) / m)] for i in range(m)] if m and rest else L[:n]
+    for sc in ("006360", "086520", "047820"):                 # 시안 회사는 반드시 포함
+        if not any(x["stock_code"] == sc for x in pick):
+            pick += [x for x in L if x["stock_code"] == sc]
+    return pick
+
+
+def run(con, n=100, usd=5.0):
+    import anthropic
+    _tables(con); fill_holders(con)
+    cl = anthropic.Anthropic(); T = _target(con, n); rev, tx = {}, {}
+    for t in T:
+        cc = t["corp_code"]; rev[cc] = {}
+        for r in con.execute("SELECT fs_div, bsns_year, revenue FROM fin_kpi WHERE corp_code=? AND reprt_code='11011' AND revenue IS NOT NULL", (cc,)):
+            rev[cc].setdefault(r[0], {})[r[1]] = r[2]
+        b = con.execute("SELECT bsns_year, rcept_no, COALESCE(full_z, full_text) FROM business WHERE corp_code=? AND (full_z IS NOT NULL OR full_text IS NOT NULL) ORDER BY bsns_year DESC LIMIT 1", (cc,)).fetchone()
+        tx[cc] = (b[0], b[1], ztext(b[2]) or "") if b else None
+    cost = {"사진": 0.0, "매출": 0.0}; C = {}; add = lambda k: C.__setitem__(k, C.get(k, 0) + 1)
+    with ThreadPoolExecutor(6) as ex:
+        F = {}
+        for t in T:
+            cc = t["corp_code"]
+            if tx[cc]:
+                F[ex.submit(_seg_one, cl, tx[cc][2], rev[cc], tx[cc][0])] = ("매출", t)
+            if t["hm_url"]:
+                F[ex.submit(_photo_one, cl, "claude-haiku-5-5", t["corp_name"], t["sector_krx"], t["hm_url"])] = ("사진", t)
+        for f in as_completed(F):
+            k, t = F[f]; cc = t["corp_code"]
+            if sum(cost.values()) > usd:
+                for g in F:
+                    g.cancel()
+                print("[보강] 비용 상한 도달 — 중단", flush=True); break
+            try:
+                v, note, u, x = f.result()
+            except Exception as e:  # noqa
+                v, note, u, x = None, f"오류 {type(e).__name__} {str(e)[:80]}", 0, ""
+            cost[k] += u; add(f"{k} {'성공' if v else '실패'}"); js = json.dumps(v, ensure_ascii=False) if v else None
+            if k == "사진":
+                con.execute("INSERT OR REPLACE INTO brief_photo VALUES (?,?,?,datetime('now'))", (cc, js, note))
+                print(f"[사진] {t['corp_name']} | {note} | " + " / ".join(f"{p['cap']} <{p['src']}>" for p in (v or {}).get("photos", [])), flush=True)
+            else:
+                con.execute("INSERT OR REPLACE INTO brief_seg VALUES (?,?,?,?,?,datetime('now'))", (cc, tx[cc][0], tx[cc][1], js, note))
+                print(f"[부문] {t['corp_name']} | {note} | {x} | " + (f"{v['basis']} {v['years']} 합계 {v['total']} · " + " / ".join(f"{r['seg']}·{r['item']} {r['v'][0]}" for r in v["rows"]) if v else ""), flush=True)
+            con.commit()
+    print(f"[보강] 대상 {len(T)}사(주소 없음 {sum(not t['hm_url'] for t in T)}) · {C} · 비용 사진 ${cost['사진']:.3f} 매출 ${cost['매출']:.3f}", flush=True)
+
+
+def view(con, cc):
+    """사이트용 {photos, host, seg, seg_src}"""
+    out = {}
+    try:
+        r = con.execute("SELECT json FROM brief_photo WHERE corp_code=? AND json IS NOT NULL", (cc,)).fetchone()
+        if r:
+            out.update(json.loads(r[0]))
+        r = con.execute("SELECT json, bsns_year, rcept_no FROM brief_seg WHERE corp_code=? AND json IS NOT NULL", (cc,)).fetchone()
+        if r:
+            out["seg"] = {**json.loads(r[0]), "year": r[1], "rcept_no": r[2]}
+    except Exception:  # noqa  (표가 아직 없음)
+        pass
+    return out or None
