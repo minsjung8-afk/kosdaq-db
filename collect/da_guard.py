@@ -16,6 +16,7 @@ ROU = "사용권포함"
 def _ensure(con):
     con.execute("CREATE TABLE IF NOT EXISTS da_snap (corp_code TEXT, bsns_year TEXT, reprt_code TEXT, fs_div TEXT, da REAL, src TEXT, PRIMARY KEY (corp_code, bsns_year, reprt_code, fs_div))")
     con.execute("CREATE TABLE IF NOT EXISTS da_hold (corp_code TEXT, bsns_year TEXT, reprt_code TEXT, fs_div TEXT, da REAL, src TEXT, new_da REAL, why TEXT, PRIMARY KEY (corp_code, bsns_year, reprt_code, fs_div))")
+    con.execute("CREATE TABLE IF NOT EXISTS da_keep (corp_code TEXT, bsns_year TEXT, reprt_code TEXT, fs_div TEXT, da REAL, src TEXT, new_da REAL, PRIMARY KEY (corp_code, bsns_year, reprt_code, fs_div))")
     con.execute("CREATE TABLE IF NOT EXISTS da_guard_at (k TEXT PRIMARY KEY, at TEXT)")
 
 
@@ -27,6 +28,7 @@ def _cur(con):
 def _save(con, cur):
     con.execute("DELETE FROM da_snap")
     con.executemany("INSERT INTO da_snap VALUES (?,?,?,?,?,?)", [(*k, v[0], v[1]) for k, v in cur.items()])
+    con.execute("INSERT OR REPLACE INTO da_snap SELECT corp_code, bsns_year, reprt_code, fs_div, da, src FROM da_keep")   # 묶어 둔 칸의 기준은 직전 값 그대로
     con.execute("INSERT OR REPLACE INTO da_guard_at VALUES ('snap', datetime('now'))")
 
 
@@ -82,6 +84,13 @@ def check(con):
         if v is not None and o is not None and abs(o - g) <= g * 0.02:
             hold[k] = "정답표와 달라짐"
     con.execute("DELETE FROM da_hold")
+    free = not hold
+    for r in con.execute("SELECT * FROM da_keep").fetchall():
+        k, v = tuple(r)[:4], (cur.get(tuple(r)[:4]) or (None,))[0]
+        if v is not None and r[6] is not None and abs(v - r[6]) <= max(1e6, abs(r[6]) * 0.005):
+            hold[k] = "사람 확인 전(묶음 보류)"; snap[k] = (r[4], r[5])
+        else:                                 # 값이 새로 바뀌면 묶음 해제 → 다음 점검부터 일반 규칙
+            con.execute("DELETE FROM da_keep WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", k)
     for k, why in hold.items():
         o = snap.get(k) or (None, "")
         con.execute("INSERT INTO da_hold VALUES (?,?,?,?,?,?,?,?)", (*k, o[0], o[1], cur[k][0], why))
@@ -91,7 +100,7 @@ def check(con):
         print("::warning::상각비가 한꺼번에 많이 바뀌어 사이트에는 직전 값을 유지함 — 확인 후 맞으면 run.py da_accept", flush=True)
         for k, why in list(hold.items())[:60]:
             print(f"[da_guard]   보류 {nm.get(k[0], k[0])} {k[1]}/{k[2]}/{k[3]} {why}", flush=True)
-    elif con.execute("SELECT 1 FROM da_guard_at WHERE k='snap' AND at < datetime('now','-20 hours')").fetchone():
+    if free and con.execute("SELECT 1 FROM da_guard_at WHERE k='snap' AND at < datetime('now','-20 hours')").fetchone():
         _save(con, cur)                       # 하루 단위로만 기준 갱신 — 한 작업 안에서 조금씩 나눠 바뀌어도 누적으로 잡히게
     con.commit()
     return len(hold)
@@ -108,10 +117,28 @@ def hold_list(con):
         print(f"[보류목록] {r[0]}|{r[1]}|{r[2]}|{r[3]}|{e(r[4])}|{e(r[6])}|{r[7]}|{r[8]}|{r[9]}", flush=True)
 
 
+def accept_listed(con, path="da_accept_1227.json"):
+    """사용자가 목록을 보고 승인한 칸만 새 기준으로(2026-12-27 '130칸 승인·나머지 보류'). 이름·기간·기준·새 값(0.1억)이 목록과 모두 같아야 승인.
+    나머지 보류 칸은 da_keep에 묶어 계속 직전 값을 보여줌(회사 수 상한 아래로 내려가도 자동으로 풀리지 않음)"""
+    _ensure(con)
+    ok = {tuple(x) for x in json.loads((ROOT / path).read_text(encoding="utf-8"))}
+    nm = dict(con.execute("SELECT corp_code, corp_name FROM company").fetchall())
+    cur, n, keep = _cur(con), 0, 0
+    for cc, y, rc, fs, da, src, *_x in con.execute("SELECT * FROM da_hold").fetchall():
+        k = (cc, y, rc, fs); v, s, _r = cur.get(k, (None, "", None))
+        if v is not None and s == "da_ai_verify:원문" and (nm.get(cc), y, rc, fs, f"{v / 1e8:.1f}") in ok:
+            con.execute("INSERT OR REPLACE INTO da_snap VALUES (?,?,?,?,?,?)", (*k, v, s))
+            con.execute("DELETE FROM da_hold WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", k); n += 1
+        else:
+            con.execute("INSERT OR REPLACE INTO da_keep VALUES (?,?,?,?,?,?,?)", (*k, da, src, v)); keep += 1
+    con.commit()
+    print(f"[da_guard] 목록 승인 {n}/{len(ok)}칸 · 계속 보류 {keep}칸", flush=True)
+
+
 def accept(con):
     _ensure(con)
     n = con.execute("SELECT COUNT(*) FROM da_hold").fetchone()[0]
-    con.execute("DELETE FROM da_hold"); _save(con, _cur(con)); con.commit()
+    con.execute("DELETE FROM da_hold"); con.execute("DELETE FROM da_keep"); _save(con, _cur(con)); con.commit()
     print(f"[da_guard] 보류 {n}칸 승인 — 현재 값을 새 기준으로 저장", flush=True)
 
 

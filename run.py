@@ -852,6 +852,8 @@ def main():
         __import__("audit_fs").loss_fix(con, apply=a.type.endswith("정정"))
         if a.type.endswith("정정"):
             print("KPI 재계산:", __import__("financials").rebuild_kpi_all(con), "건", flush=True)
+    elif a.job == "rawdump" and a.type == "보류승인1227":    # 사용자 승인 목록(130칸)만 반영, 나머지는 계속 보류
+        __import__("da_guard").accept_listed(con)
     elif a.job == "rawdump" and a.type == "보류목록":        # 2026-12-27: 상각비 안전장치가 보류한 칸 전체 목록(읽기 전용)
         __import__("da_guard").hold_list(con)
     elif a.job == "rawdump" and a.type == "계정중복점검":     # 2026-12-26: 같은 이름 계정이 덮어써져 총차입금이 과소인 회사 집계(읽기 전용)
@@ -878,6 +880,8 @@ def main():
                 _va.run_rows(con, _va.gap_rows(con), "claude-sonnet-5-5", a.budget or 8, "gap1")
             elif _n == "튐빈칸반영":
                 _va.merge_redo(con, ("jump3", "gap1")); _va.apply_jump(con); __import__("audit_fs").loss_scan_api(con); __import__("audit_fs").dup_scan_api(con)
+            elif _n == "튐보류":                          # 12-27: 묶음 보류 칸을 원문으로 재판정(값 변경 없음)
+                _va.run_rows(con, _va.keep_rows(con), "claude-sonnet-5-5", a.budget or 1.5, "keep1")
             elif _n == "튐재검산":                        # 12-26: AI 0원 — 보류한 답을 현금흐름 조정 합계·재무상태표로 재검산(값 변경 없음)
                 _va.recheck_jump(con)
             elif _n.startswith("튐재질의"):               # 12-26: 합계 불일치·값 없음만 개선한 발췌로 다시 묻기('AI판정튐재질의20' = 20건 시험)

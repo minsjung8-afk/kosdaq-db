@@ -405,7 +405,7 @@ def _scale_guard(con, rows):
         k = tuple(r)[:4]; v = r[7]
         comp = [float(x) for x in (json.loads(r[11] or "{}") or {}).values() if x not in (None, "", 0)]
         b = base.get((k[0], k[3])); q = v / mon[k[2]] / median(b) if b else None
-        why = "단위 의심(1천만원 미만)" if comp and max(comp) < 1e7 and (rev.get(k) or 0) >= 5e9 else f"다른 기간 월평균의 {q:.3g}배" if q is not None and (q < 0.05 or q > 20) else None
+        why = "단위 의심(1천만원 미만)" if comp and max(comp) < 1e7 else f"다른 기간 월평균의 {q:.3g}배" if q is not None and (q < 0.05 or q > 20) else None
         if why:
             print(f"  [보류-단위] {nm.get(k[0])} {k[1]} {k[2]} {k[3]} AI {v/1e8:,.2f}억 · {why}", flush=True)
         else:
@@ -492,6 +492,18 @@ def show_rows(con, field="gap1", n=40):
         print(f"[원문행] {nm.get(r[0])} {r[1]} {r[2]} {r[3]} {r[12]} · AI {r[7]/1e8:,.2f}억 {r[11]} · 현금흐름 조정 {'없음' if not cf else f'{cf/1e8:,.2f}억'} · 사용권 {_rou_place(xml, r[3], ctx)}", flush=True)
         lines = [ln for ln in ctx.splitlines() if re.search(r"^\[|상각|단위", ln)]
         print("\n".join("     " + ln[:220] for ln in lines[:28]), flush=True)
+
+
+def keep_rows(con):
+    """안전장치가 묶어 둔 칸(da_keep) — 새 값(사이트 원본)·직전 값을 함께 주고 원문으로 다시 판정"""
+    out = []
+    for cc, y, rc, fs, da, src, new in con.execute("SELECT * FROM da_keep").fetchall():
+        rn = con.execute("SELECT rcept_no FROM fin_kpi WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", (cc, y, rc, fs)).fetchone()
+        rn = rn[0] if rn and rn[0] and ":" not in rn[0] else next((r[0] for r in con.execute("SELECT rcept_no FROM fin_raw WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=? AND rcept_no NOT LIKE '%:%' LIMIT 1", (cc, y, rc, fs))), None)
+        if rn and new:
+            out.append((cc, y, rc, fs, new, da or 0.0, rn, "보류"))
+    print(f"[verify_ai] 묶음 보류 {len(out)}칸 원문 재판정", flush=True)
+    return out
 
 
 def merge_redo(con, fields=("jump3",)):
