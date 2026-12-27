@@ -663,7 +663,7 @@ async function open(code){
   const flagStrip=fl.length?`<div class="flags">${fl.map(([n,l,t])=>`<span class="flag ${l}" title="${esc(t)}">${esc(n)}${t?` <small>${esc(t)}</small>`:''}</span>`).join('')}</div>`:`<div class="flags"><span class="flag ok">경고 플래그 없음</span></div>`;
   W.seen(code);
   let h=`<h2>${esc(c.corp_name)}<button type="button" class="wst big${W.has(code)?' on':''}" data-w="${code}" title="관심기업 등록/해제 (이 브라우저에 저장)">★</button>${c.delisted_dt?'<span class="dl" style="font-size:12px;vertical-align:middle">상장폐지</span>':''}${rtBadge}</h2><div class="sub-title">${c.market==='UNLISTED'?'비상장 · DART '+esc(c.corp_code):c.stock_code+' · '+esc(c.market)}${c.sect_tp?' '+esc(c.sect_tp):''} · ${esc(c.sector_krx||'')} (KSIC ${esc(c.induty_code||'-')})${c.corp_name_full&&c.corp_name_full!==c.corp_name?' · '+esc(c.corp_name_full):''}</div>`;
-  h+=`<div class="xbar" id="xbar"><button type="button" data-x="print" title="브라우저 인쇄 — 접힌 섹션을 모두 펼쳐 인쇄">🖨 인쇄</button><button type="button" data-x="html" title="단일 HTML 파일로 저장 — 외부 폰트·스크립트 없이 오프라인 PC에서 바로 열림, 표가 페이지에서 끊기지 않음">💾 HTML 저장</button><button type="button" data-x="focus" title="제목 헤더·수록회사 띠·좌측 목록을 숨기고 본문만 창 전체로 보기(다시 누르거나 우측 상단 ✕ 또는 ESC로 해제)">${document.body.classList.contains('focus')?'⛶ 전체보기 해제':'⛶ 전체보기'}</button></div>`;   // 2026-11-18 사용자: 개별 업체 화면 내려받기(pdf·word)·인쇄
+  h+=`<div class="xbar" id="xbar"><button type="button" data-x="brief" title="회사 개요·주주·사업·재무(당사 양식)·차입금·메자닌·우발채무를 A4 요약자료로 새 창에 표시 — 거기서 인쇄 또는 PDF 저장">📄 요약자료</button><button type="button" data-x="print" title="브라우저 인쇄 — 접힌 섹션을 모두 펼쳐 인쇄">🖨 인쇄</button><button type="button" data-x="html" title="단일 HTML 파일로 저장 — 외부 폰트·스크립트 없이 오프라인 PC에서 바로 열림, 표가 페이지에서 끊기지 않음">💾 HTML 저장</button><button type="button" data-x="focus" title="제목 헤더·수록회사 띠·좌측 목록을 숨기고 본문만 창 전체로 보기(다시 누르거나 우측 상단 ✕ 또는 ESC로 해제)">${document.body.classList.contains('focus')?'⛶ 전체보기 해제':'⛶ 전체보기'}</button></div>`;   // 2026-11-18 사용자: 개별 업체 화면 내려받기(pdf·word)·인쇄
   h+=flagStrip;
   if(FXC) h+=`<div class="src" style="margin:6px 0 10px;padding:8px 12px;border:1px solid var(--warn);color:var(--fg);background:var(--panel)"><b>외화 공시</b> · 이 회사는 재무제표를 <b>${FXC}</b>로 공시합니다. 재무 금액은 <b>백만 ${FXC}</b>(원화 환산 아님)로 표시하고, 원화 시가총액과 섞이는 PER·EV/EBITDA·비교 회사는 표시하지 않습니다. 시가총액·주가·거래대금·메자닌은 원화입니다.</div>`;
   h+=`<div class="tiles">
@@ -1333,6 +1333,13 @@ addEventListener('scroll',()=>{const p=document.getElementById('estpop');if(p)p.
   function name(){ const h=$m().querySelector('h2'); return (h?h.childNodes[0].textContent:'회사').trim(); }
   const today=()=>new Date().toISOString().slice(0,10);
   function dl(blob,fn){ const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=fn; document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href); a.remove();},1500); }
+  // 2026-12-27 사용자 '회사 내용 요약자료 출력 버튼' — 누를 때 회사 데이터(data/c)로 바로 만듦(미리 만들어 두지 않으므로 항상 최신)
+  // 이 페이지의 open()은 회사 열기 함수라 window.open을 쓸 수 없음 → 링크(blob)로 새 탭
+  async function doBrief(){ const d=window.CURD; if(!d) return;
+    try{ if(!window.buildBrief) await new Promise((ok,no)=>{ const sc=document.createElement('script'); sc.src='brief.js'; sc.onload=ok; sc.onerror=()=>no(new Error('양식 파일을 불러오지 못함')); document.head.appendChild(sc); });
+      const t=new Date(), p=n=>String(n).padStart(2,'0'), html=window.buildBrief(d,{bar:1,date:`${t.getFullYear()}-${p(t.getMonth()+1)}-${p(t.getDate())}`});
+      const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'})); a.target='_blank'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),60000); }
+    catch(e){ alert('요약자료를 만들지 못했습니다: '+(e&&e.message||e)); } }
   function doPrint(){ const back=unfoldAll(); const done=()=>{ back(); removeEventListener('afterprint',done); }; addEventListener('afterprint',done); setTimeout(()=>window.print(),150); }
   // 2026-11-19 사용자 'Word·PDF는 보이는 화면 그대로(포맷 유지)': 화면 블록(제목·카드·각 섹션)을 html2canvas로 그려 그대로 PDF(jsPDF, A4 가로)·Word(docx, A4 가로)에 넣는다. 긴 블록은 페이지 높이로 잘라 이어 붙임
   const LIBS={h2c:'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js', jspdf:'https://cdnjs.cloudflare.com/ajax/libs/jspdf/3.0.1/jspdf.umd.min.js', docx:'https://cdn.jsdelivr.net/npm/docx@9.5.1/dist/index.iife.js'};
@@ -1480,7 +1487,7 @@ html,body{display:block;background:#fff;margin:0;padding:0;font-family:var(--fon
         ws['!cols']=[{wch:30},...C.map(()=>({wch:12})),{wch:3},{wch:24},...C.map(()=>({wch:12}))]; ws['!rows']=[{hpt:22},{hpt:6},{hpt:18},{hpt:20}];
         X_.utils.book_append_sheet(wb,ws,fl); }
       return wb; } }
-  document.addEventListener('click',e=>{ const lh=e.target.closest('#lrbox .hd'); if(lh){ lh.parentNode.classList.toggle('fold'); return; } const b=e.target.closest('[data-x]'); if(b){ const x=b.dataset.x; if(x==='print') doPrint(); else if(x==='pdf') doPdf(); else if(x==='word') doWord(); else if(x==='html') doHtml(); else if(x==='focus') setFocus(!document.body.classList.contains('focus')); else if(x==='xlsx'){ e.stopPropagation(); doXlsx(); } return; }
+  document.addEventListener('click',e=>{ const lh=e.target.closest('#lrbox .hd'); if(lh){ lh.parentNode.classList.toggle('fold'); return; } const b=e.target.closest('[data-x]'); if(b){ const x=b.dataset.x; if(x==='brief') doBrief(); else if(x==='print') doPrint(); else if(x==='pdf') doPdf(); else if(x==='word') doWord(); else if(x==='html') doHtml(); else if(x==='focus') setFocus(!document.body.classList.contains('focus')); else if(x==='xlsx'){ e.stopPropagation(); doXlsx(); } return; }
     const hd=e.target.closest('.ibkh'); if(hd){ const box=hd.closest('.ibkfin'); box.classList.toggle('fold'); } });
 })();
 </script>

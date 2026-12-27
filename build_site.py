@@ -1673,7 +1673,7 @@ def build():
     (SITE / "data" / "c").mkdir(parents=True)
     shutil.copy(TEMPLATE, SITE / "index.html")
     shutil.copytree(TEMPLATE.parent / "lib", SITE / "lib")          # 차트 라이브러리(Lightweight Charts, Apache-2.0)
-    for fn in ("intro.mp4", "intro.jpg"):                                  # 첫 화면 소개 영상(2026-11-18)
+    for fn in ("intro.mp4", "intro.jpg", "brief.js"):                                  # 첫 화면 소개 영상(2026-11-18)
         if (TEMPLATE.parent / fn).exists():
             shutil.copy(TEMPLATE.parent / fn, SITE / fn)
     if (TEMPLATE.parent / "intro").is_dir():                               # 첫 화면 소개 슬라이드(HTML, 2026-11-18 — 영상 대체)

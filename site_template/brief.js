@@ -2,10 +2,13 @@
    buildBrief(d, {photos:[{src,cap}], photoSrc, seg:{unit,cols,rows,src}, date}) → 인쇄용 HTML 문서 문자열 */
 (function (root) {
   const E = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  const N = v => v == null ? 'N/A' : (x => x === 0 ? '-' : x < 0 ? '(' + Math.abs(x).toLocaleString('ko-KR') + ')' : x.toLocaleString('ko-KR'))(Math.round(v / 1e8));
+  let DV = 1e8, FX = null;   // 외화 공시사는 백만 단위 외화로 표시(사이트 화면과 같음)
+  const UW = () => FX ? '백만 ' + FX : '억원';
+  const krw = f => { const a = DV, b = FX; DV = 1e8; FX = null; try { return f(); } finally { DV = a; FX = b; } };
+  const N = v => v == null ? 'N/A' : (x => x === 0 ? '-' : x < 0 ? '(' + Math.abs(x).toLocaleString('ko-KR') + ')' : x.toLocaleString('ko-KR'))(Math.round(v / DV));
   const P1 = v => v == null ? 'N/A' : (v < 0 ? '(' + Math.abs(v).toFixed(1) + ')' : v.toFixed(1));
   const X2 = v => v == null ? 'N/A' : v.toFixed(1) + 'x';
-  const W = v => { if (v == null) return '-'; const n = Math.round(Math.abs(v) / 1e8), s = v < 0 ? '−' : ''; if (n < 10000) return s + n.toLocaleString('ko-KR') + '억원'; const j = Math.floor(n / 10000), e = n % 10000; return s + j.toLocaleString('ko-KR') + '조' + (e ? ' ' + e.toLocaleString('ko-KR') + '억원' : '원'); };
+  const W = v => { if (v == null) return '-'; const n = Math.round(Math.abs(v) / DV), s = v < 0 ? '−' : ''; if (FX) return s + n.toLocaleString('ko-KR') + ' ' + UW(); if (n < 10000) return s + n.toLocaleString('ko-KR') + '억원'; const j = Math.floor(n / 10000), e = n % 10000; return s + j.toLocaleString('ko-KR') + '조' + (e ? ' ' + e.toLocaleString('ko-KR') + '억원' : '원'); };
   const cut = (t, n) => { t = String(t || '').trim(); if (t.length <= n) return t; const k = t.slice(0, n); const p = Math.max(k.lastIndexOf('. '), k.lastIndexOf('다.'), k.lastIndexOf('음.')); return p > n * 0.5 ? k.slice(0, p + (k[p] === '.' ? 1 : 2)) : k + '…'; };
   const DT = v => { v = String(v || ''); return /^\d{8}$/.test(v) ? `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6)}` : v; };
   /* AI 문장의 '790,572백만원(약 79,057억)' 같은 괄호 환산을 원문 금액으로 다시 계산 */
@@ -34,6 +37,7 @@ tr.t td{font-weight:700;background:#f1f3f7}tr.g td{font-weight:700}td.i{padding-
 .ib{gap:3.5mm}.ib table{font-size:7.8pt;line-height:1.22}.ib td{padding:.42mm 1.2mm}.ib th{padding:.6mm 1.2mm;vertical-align:middle;line-height:1.15}.ib th small{font-weight:400}.ib .nm{width:31mm;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ib .i .nm{width:28.2mm}.ib .i2 .nm{width:25.2mm}.sm{font-size:7.8pt}.sm th,.sm td{padding:.6mm 1.1mm}.key small{display:block;font-size:7.6pt;color:#5a6272;white-space:nowrap}
 .nt td:first-child{white-space:nowrap;text-align:center;font-weight:700}.sv-bad{color:#b3261e}.sv-warn{color:#9a5b00}.sv-info,.sv-fact{color:#3a5a8a}.sv-good{color:#1f6b45}
 svg{display:block;width:100%;height:auto;border:.5pt solid #d4d9e2}.pb{break-before:page}footer{margin-top:5mm;border-top:.6pt solid #aeb6c4;padding-top:1.5mm;font-size:7.6pt;color:#5a6272;line-height:1.45}
+.bar{position:sticky;top:0;z-index:2;background:#1b2b45;padding:8px;text-align:center}.bar button{font:700 14px inherit;font-family:inherit;padding:8px 20px;border:0;border-radius:6px;background:#fff;color:#1b2b45;cursor:pointer}@media print{.bar{display:none}}
 @media screen{body{background:#dfe3ea}.doc{background:#fff;padding:13mm 12mm;margin:16px auto;max-width:210mm;box-shadow:0 1px 6px rgba(0,0,0,.18)}}`;
 
   const tick = m => { const p = Math.pow(10, Math.floor(Math.log10(m || 1))); return [1, 2, 2.5, 5, 10].map(k => k * p).find(k => k >= m) || m; };
@@ -43,14 +47,14 @@ svg{display:block;width:100%;height:auto;border:.5pt solid #d4d9e2}.pb{break-bef
     const lab = [...new Set(sets.flatMap(x => x.rows.map(r => r.label)))].sort(), n = lab.length;
     const cell = v => v == null ? '<td class="n">N/A</td>' : `<td class="n${v < 0 ? ' neg' : ''}">${N(v)}</td>`, pct = (a, b) => a == null || !b ? '<td class="n">N/A</td>' : `<td class="n${a < 0 ? ' neg' : ''}">${a < 0 ? '(' + (-a / b * 100).toFixed(1) + ')' : (a / b * 100).toFixed(1)}</td>`;
     const tb = S => { const M = lab.map(l => S.rows.find(r => r.label === l) || {}), row = (t, f, c) => `<tr class="${c}"><td>${t}</td>${M.map(f).join('')}</tr>`;
-      return `<tr class="hd"><th>${S.name} (억원)</th>${lab.map(l => `<th class="n">${E(l)}</th>`).join('')}</tr>` + row('매출액', r => cell(r.rev), 'g') + row('영업이익', r => cell(r.op), 'g') + row('영업이익률(%)', r => pct(r.op, r.rev), 'r') + row('EBITDA', r => cell(r.eb), 'g') + row('EBITDA 마진(%)', r => pct(r.eb, r.rev), 'r'); };
+      return `<tr class="hd"><th>${S.name} (${UW()})</th>${lab.map(l => `<th class="n">${E(l)}</th>`).join('')}</tr>` + row('매출액', r => cell(r.rev), 'g') + row('영업이익', r => cell(r.op), 'g') + row('영업이익률(%)', r => pct(r.op, r.rev), 'r') + row('EBITDA', r => cell(r.eb), 'g') + row('EBITDA 마진(%)', r => pct(r.eb, r.rev), 'r'); };
     return `<table class="pl"><colgroup><col style="width:22%">${lab.map(() => `<col style="width:${78 / n}%">`).join('')}</colgroup>${sets.map(tb).join('')}</table>`;
   }
   /* 차입금 추이: 유동·비유동 누적 막대 + 순차입금 */
   function chartDebt(cols) {
     const w = 700, h = 200, T = 30, B = 24, L = 10, R = 10, n = cols.length, gw = (w - L - R) / n, base = h - B;
     const cur = c => Object.values(c.k).reduce((a, k) => a + (k['유동'] || 0), 0), mx = Math.max(...cols.map(c => c.total || 0), 1), H = base - T - 16;
-    let g = `<svg viewBox="0 0 ${w} ${h}" font-family="inherit" font-size="11"><rect x="12" y="8" width="9" height="9" fill="#c2703d"/><text x="25" y="16.5" fill="#3b4353">유동(1년 내)</text><rect x="106" y="8" width="9" height="9" fill="#33507d"/><text x="119" y="16.5" fill="#3b4353">비유동</text><text x="176" y="16.5" fill="#3b4353">막대 위 = 총차입금, 옆 = 유동 비중 (억원)</text><line x1="${L}" x2="${w - R}" y1="${base}" y2="${base}" stroke="#8b94a5"/>`;
+    let g = `<svg viewBox="0 0 ${w} ${h}" font-family="inherit" font-size="11"><rect x="12" y="8" width="9" height="9" fill="#c2703d"/><text x="25" y="16.5" fill="#3b4353">유동(1년 내)</text><rect x="106" y="8" width="9" height="9" fill="#33507d"/><text x="119" y="16.5" fill="#3b4353">비유동</text><text x="176" y="16.5" fill="#3b4353">막대 위 = 총차입금, 옆 = 유동 비중 (${UW()})</text><line x1="${L}" x2="${w - R}" y1="${base}" y2="${base}" stroke="#8b94a5"/>`;
     cols.forEach((c, i) => {
       const x = L + i * gw + gw / 2, bw = Math.min(gw * .34, 70), a = cur(c), t = c.total || 0, h1 = a / mx * H, h2 = (t - a) / mx * H;
       g += `<rect x="${x - bw / 2}" y="${base - h1}" width="${bw}" height="${h1}" fill="#c2703d"/><rect x="${x - bw / 2}" y="${base - h1 - h2}" width="${bw}" height="${h2}" fill="#33507d"/><text x="${x}" y="${base - h1 - h2 - 5}" text-anchor="middle" font-weight="700" fill="#16181d">${N(t)}</text>${t ? `<text x="${x + bw / 2 + 5}" y="${base - Math.max(h1 / 2, 6) + 4}" fill="#a5562a">${Math.round(a / t * 100)}%</text>` : ''}<text x="${x}" y="${h - 8}" text-anchor="middle" fill="#3b4353">${E(c.label)}</text>`;
@@ -73,7 +77,7 @@ svg{display:block;width:100%;height:auto;border:.5pt solid #d4d9e2}.pb{break-bef
     const is = th + tr('매출액', B.revenue, 't') + tr('영업이익', B.op_income, 'g') + tr('EBITDA', B.ebitda) + tr('이자비용', B.int_exp) + tr('당기순이익', B.net_income) + tr('영업활동현금흐름', B.cfo)
       + `<tr class="h"><td colspan="${C.length + 1}">차입 부담</td></tr>` + tr('현금및현금성자산', B.cash) + tr('순차입금', nd) + tr('차입금의존도(%)', pc(B.borrowings, B.total_assets), '', P1) + tr('EBITDA/이자비용', dv(B.ebitda, B.int_exp), '', X2) + tr('순차입금/EBITDA', ndE.length === C.length ? ndE : null, '', X2)
       + `<tr class="h"><td colspan="${C.length + 1}">수익성·안정성 (%)</td></tr>` + tr('영업이익률', pc(B.op_income, B.revenue), '', P1) + tr('EBITDA 마진', pc(B.ebitda, B.revenue), '', P1) + (G.ca ? tr('유동비율', pc(G.ca.total || [], (G.cl || {}).total || []), '', P1) : '') + tr('부채비율', pc(B.total_liab, B.equity), '', P1);
-    return `<h3>${FS[fs]} 기준 <small>단위 억원, 음수 ( )</small></h3><div class="two ib"><table>${bs}</table><table>${is}</table></div>`;
+    return `<h3>${FS[fs]} 기준 <small>단위 ${UW()}, 음수 ( )</small></h3><div class="two ib"><table>${bs}</table><table>${is}</table></div>`;
   }
 
   function mezz(d) {
@@ -111,11 +115,12 @@ svg{display:block;width:100%;height:auto;border:.5pt solid #d4d9e2}.pb{break-bef
 
   function buildBrief(d, o) {
     o = o || {}; const c = d.company, ps = d.price_summary || {}, sh = d.shareholders || {}, a = (d.audit || [])[0], s = (d.business || {}).summary || {}, rt = d.rating_cur;
+    FX = d.currency && d.currency !== 'KRW' ? d.currency : null; DV = FX ? 1e6 : 1e8;
     const K = d.kpi || {}, base = K.OFS && K.OFS.length ? 'OFS' : 'CFS', FL = [base, base === 'OFS' ? 'CFS' : null].filter(f => f && (d.ibk_fin || {})[f]);
     const o2 = base === 'OFS' ? K.CFS || [] : [], La = o2.filter(r => r.kind === 'annual').slice(-1)[0] || {}, Za = o2[o2.length - 1] || {}, sub = t => o2.length ? `<small>연결 ${t}</small>` : '', kr = K[base] || [], ann = kr.filter(r => r.kind === 'annual'), L = ann[ann.length - 1] || {}, Z = kr[kr.length - 1] || {};
     const unl = c.market === 'UNLISTED', date = o.date || new Date().toLocaleDateString('sv');
     const trend = f => { const A = ((d.annual5 || {})[f] || ((K[f] || []).filter(r => r.kind === 'annual'))).map(r => ({ label: r.bsns_year, rev: r.revenue, op: r.op_income, eb: r.ebitda })); const q = (K[f] || []).slice(-1)[0]; if (q && q.kind === 'interim') A.push({ label: q.label + ' 누적', rev: q.revenue, op: q.op_income, eb: q.ebitda }); return A; };
-    const kv = [['대표이사', c.ceo_nm], ['설립일', DT(c.est_dt)], [unl ? '상장 여부' : '상장일', unl ? '비상장' : DT(c.listed_dt)], ['결산월', c.acc_mt ? c.acc_mt + '월' : null], ['업종', s.industry || c.sector_krx], ['홈페이지', c.hm_url], ['본점', c.adres], ['감사의견', a ? `${a.bsns_year} ${a.adt_opinion || '-'} (${a.adtor || '-'})` : null], ['신용등급', rt ? `${rt.grade}${rt.outlook ? ' ' + rt.outlook : ''} (${rt.agency}, ${rt.disc_dt})` : '유효 공시등급 없음'], [unl ? '' : '시가총액', unl ? '' : `${W(ps.mcap)} (${ps.asof || '-'})`]];
+    const kv = [['대표이사', c.ceo_nm], ['설립일', DT(c.est_dt)], [unl ? '상장 여부' : '상장일', unl ? '비상장' : DT(c.listed_dt)], ['결산월', c.acc_mt ? c.acc_mt + '월' : null], ['업종', s.industry || c.sector_krx], ['홈페이지', c.hm_url], ['본점', c.adres], ['감사의견', a ? `${a.bsns_year} ${a.adt_opinion || '-'} (${a.adtor || '-'})` : null], ['신용등급', rt ? `${rt.grade}${rt.outlook ? ' ' + rt.outlook : ''} (${rt.agency}, ${rt.disc_dt})` : '유효 공시등급 없음'], [unl ? '' : '시가총액', unl ? '' : `${krw(() => W(ps.mcap))} (${ps.asof || '-'})`]];
     let kvh = ''; for (let i = 0; i < kv.length; i += 2) kvh += `<tr>${[kv[i], kv[i + 1]].map(x => x && x[0] ? `<th>${x[0]}</th><td>${E(x[1] || '-')}</td>` : '<th></th><td></td>').join('')}</tr>`;
     const prod = (s.main_products || []).filter(p => p && p.name);
     let h = `<header><div><h1>${E(c.corp_name)}</h1><div class="s">${unl ? '비상장' : E(c.market) + ' ' + E(c.stock_code)} · ${E(c.sector_krx || '')}</div></div><div class="r">회사 요약자료<br>작성 ${E(date)}<br>기준 ${E(Z.label || L.bsns_year || '-')} ${FS[base]}</div></header>`;
@@ -138,9 +143,9 @@ svg{display:block;width:100%;height:auto;border:.5pt solid #d4d9e2}.pb{break-bef
     if (bf) { const TB = f => { const cs = bb[f], ks = [...new Set(cs.flatMap(x => Object.keys(x.k)))], cell = v => `<td class="n">${v ? N(v) : '-'}</td>`; let t = `<table><tr><th>${FS[f]}</th>${cs.map(x => `<th class="n">${E(x.label)}</th>`).join('')}</tr>`; for (const q of ['유동', '비유동', '미구분']) { const kk = ks.filter(k => cs.some(x => (x.k[k] || {})[q])); if (!kk.length) continue; t += `<tr class="g"><td>${q === '유동' ? '유동(1년 내)' : q}</td>${cs.map(x => cell(kk.reduce((m, k) => m + ((x.k[k] || {})[q] || 0), 0))).join('')}</tr>` + kk.map(k => `<tr><td class="i">${k}</td>${cs.map(x => cell((x.k[k] || {})[q])).join('')}</tr>`).join(''); } return t + `<tr class="t"><td>총차입금</td>${cs.map(x => cell(x.total)).join('')}</tr><tr><td>현금성자산</td>${cs.map(x => cell(x.cash)).join('')}</tr><tr class="g"><td>순차입금</td>${cs.map(x => `<td class="n">${x.cash == null ? '-' : N(x.total - x.cash)}</td>`).join('')}</tr></table>`; };
       h += chartDebt(bb[bf]) + `<div class="src" style="margin-bottom:2mm">그래프는 ${FS[bf]} 기준</div>`; const both = ['OFS', 'CFS'].filter(f => bb[f]); h += both.length > 1 ? `<div class="two">${both.map(TB).join('')}</div>` : TB(both[0]); }
     else h += '<p>차입금 없음 또는 재무상태표에서 차입 계정을 찾지 못함</p>';
-    h += `<h2>6. 메자닌 현황</h2>${mezz(d)}<h2>7. 지급보증 및 우발채무 <small>${E(((d.notes_raw || {}).report_nm) || '')}</small></h2>${cont(d)}`;
+    h += `<h2>6. 메자닌 현황</h2>${krw(() => mezz(d))}<h2>7. 지급보증 및 우발채무 <small>${E(((d.notes_raw || {}).report_nm) || '')}</small></h2>${cont(d)}`;
     h += `<footer>출처: DART 정기보고서·감사보고서·수시공시, 금융감독원 신용평가서 공시, 한국거래소 시세${(o.photos || []).length ? ', 회사 홈페이지(사진)' : ''}. 사업 내용 서술과 우발채무 요약은 AI가 공시 원문을 정리한 것으로 원문 확인이 필요함. 총차입금 = 차입금 + 사채 + 리스부채. EBITDA = 영업이익 + 유·무형자산 등 상각비. 분기 열은 누적, 순차입금/EBITDA는 최근 12개월 기준.</footer>`;
-    return `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${E(c.corp_name)} 회사 요약자료</title><style>${CSS}</style></head><body><div class="doc">${h}</div></body></html>`;
+    return `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${E(c.corp_name)} 회사 요약자료</title><style>${CSS}</style></head><body>${o.bar ? `<div class="bar"><button onclick="window.print()">인쇄 · PDF 저장</button></div>` : ''}<div class="doc">${h}</div></body></html>`;
   }
   root.buildBrief = buildBrief; if (typeof module !== 'undefined') module.exports = { buildBrief };
 })(typeof window !== 'undefined' ? window : globalThis);
