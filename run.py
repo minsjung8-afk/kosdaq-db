@@ -899,6 +899,8 @@ def main():
                 __import__("fs_check").rev_missing(con)
             elif _n == "튐빈칸":                          # 12-26: 상각비 빈칸 전체를 원문으로 판정(시험 39건 중 근거확인분 원문 행 대조 완료). 반영은 '튐빈칸반영'
                 _va.run_rows(con, _va.gap_rows(con), "claude-sonnet-5-5", a.budget or 8, "gap1")
+            elif _n == "튐빈칸재검산":                    # 12-28: AI 0원 — 원문 표 읽기 버그를 고친 뒤 탈락 341행·보류 행을 다시 검산(사이트 값은 '튐빈칸반영' 전까지 그대로)
+                _va.regap(con)
             elif _n == "튐빈칸반영":
                 _va.merge_redo(con, ("jump3", "gap1")); _va.apply_jump(con); __import__("audit_fs").loss_scan_api(con); __import__("audit_fs").dup_scan_api(con)
             elif _n == "튐보류":                          # 12-27: 묶음 보류 칸을 원문으로 재판정(값 변경 없음)

@@ -59,6 +59,49 @@ def _sections(xml_text):
     return [m.group(1) for lv in (3, 2, 1) for m in re.finditer(rf"<SECTION-{lv}\b[^>]*>(.*?)</SECTION-{lv}>", xml_text, flags=re.S | re.I)]
 
 
+def _tlines(sec):
+    """절 본문을 표의 한 행 = 한 줄('칸 | 칸 | …')로. business._strip은 칸 안의 <P>에서 줄을 바꿔 계정명과 금액이 갈라지고 <TE> 칸도 못 갈라,
+    재무상태표·현금흐름표 본문 줄이 한 건도 안 잡혔음(2026-12-28 사용자 지적: 사용권 판별이 전부 None)"""
+    from business import _strip
+    def tr(m):
+        cells = [re.sub(r"\s+", " ", _strip(c)).strip() for c in re.findall(r"<T[DHEU]\b[^>]*>(.*?)</T[DHEU]>", m.group(1), flags=re.S | re.I)]
+        return "<P>" + " | ".join(cells).replace("<", "&lt;") + "</P>" if any(cells) else ""
+    return _strip(re.sub(r"<TR\b[^>]*>(.*?)</TR>", tr, sec, flags=re.S | re.I)).splitlines()
+
+
+def _unit_of(lines):
+    m = re.search(r"단위\s*[:：]?\s*\(?\s*(백만원|천원|억원|원)", "\n".join(lines))
+    return {"원": 1.0, "천원": 1e3, "백만원": 1e6, "억원": 1e8}[m.group(1)] if m else None
+
+
+def _cf_body(xml_text, fs):
+    """현금흐름표 본문에서 상각 줄만 → (제목, 단위, 줄들) 또는 None. 절 제목이 '재무제표' 하나로 묶인 보고서는 본문의 '현금흐름표' 제목 뒤부터"""
+    from business import _strip
+    for sec in _sections(xml_text):
+        t = re.search(r"<TITLE[^>]*>(.*?)</TITLE>", sec, flags=re.S | re.I)
+        tt = _strip(t.group(1)).replace(" ", "") if t else ""
+        if not re.search(r"현금흐름표|재무제표", tt) or re.search(r"주석|기타|요약|작성", tt) or (("연결" in tt) != (fs == "CFS")):
+            continue
+        ls = _tlines(sec)
+        if "현금흐름표" not in tt:
+            h = [i for i, ln in enumerate(ls) if re.fullmatch(r"[\W\d]*(연결|별도|분기|반기|중간|포괄)*현금흐름표[\W]*", ln.split("|")[0].replace(" ", ""))]
+            if not h:
+                continue
+            ls = ls[h[-1]:]
+        note = any("주석" in ln.replace(" ", "").split("|")[1:3] for ln in ls[:15] if "|" in ln)
+        rows = []
+        for ln in ls:
+            c = [x.strip() for x in ln.split("|")]
+            if len(c) > 1 and _KEEP.search(c[0]) and not _DROP.search(c[0]):
+                c = [c[0]] + c[2:] if note and len(c) > 2 else c           # '주석' 번호 칸은 금액이 아님
+                if any(re.search(r"\d", x) for x in c[1:]):
+                    rows.append(" | ".join(c))
+        u = _unit_of(ls[:15]) or _unit_of(_tlines(sec)[:40])
+        if rows and u:
+            return _strip(t.group(1)), u, rows[:20]
+    return None
+
+
 def _bs_lines(xml_text, fs):
     """재무상태표 본문의 유형·사용권·투자부동산·무형자산 줄 — 사용권자산이 따로 표시되는지(= 유형자산에 안 들었는지) 가르는 근거 (2026-12-26)"""
     from business import _strip
@@ -68,7 +111,7 @@ def _bs_lines(xml_text, fs):
         if not re.search(r"재무제표|재무상태표", tt) or re.search(r"주석|기타|요약|작성", tt) or (("연결" in tt) != (fs == "CFS")):
             continue
         out = []
-        for ln in _strip(sec).splitlines():
+        for ln in _tlines(sec):
             lab = re.sub(r"[\s\d().,ⅠⅡⅢⅣⅤ가-하]{0,4}(?=유형자산|사용권자산|투자부동산|무형자산)", "", ln.strip(), count=1)
             if re.search(r"사용권", ln.split("|")[0]) and not re.search(r"취득|처분|상각|손상|증가|감소|부채", ln.split("|")[0]) and re.search(r"\d{1,3}(,\d{3})+", ln):
                 out.append(ln.strip()[:160]); continue            # '리스사용권자산'·'기타비유동자산(사용권…)'처럼 이름이 달라도 별도 표시로 봄
@@ -99,7 +142,7 @@ def _resolve(comp, cf, place):
     tot = sum(comp.values()); rou = comp.get("사용권", 0.0)
     if not tot or not cf:
         return None, "현금흐름 조정 표 없음"
-    near = lambda a, b: abs(a - b) <= max(1e6, b * 0.005)
+    near = lambda a, b: abs(a - b) <= max(min(1e6, b * 0.02), b * 0.005)      # 금액이 작을 때 100만원 허용이 과하지 않게
     if near(tot, cf):
         return tot, "합계 = 현금흐름 조정"
     if rou and near(tot - rou, cf):
@@ -146,18 +189,9 @@ def _render(secs, fs, xml_text):
     """원문에서 상각 관련 줄만 — 현금흐름표 본문(재무제표 절) + 주석 표(fs 일치)"""
     from business import _strip
     out = []
-    # 현금흐름표 본문: 제목에 '현금흐름표'가 있고 '주석'은 없는 절
-    for sec in _sections(xml_text):
-        t = re.search(r"<TITLE[^>]*>(.*?)</TITLE>", sec, flags=re.S | re.I)
-        tt = _strip(t.group(1)).replace(" ", "") if t else ""
-        if "현금흐름표" not in tt or "주석" in tt or (("연결" in tt) != (fs == "CFS")):
-            continue
-        body = _strip(sec)
-        lines = body.splitlines()
-        head = [ln for ln in lines[:12] if re.search(r"단위|기\s|당|전|\d{4}", ln)][:4]
-        keep = [ln for ln in lines if _KEEP.search(ln) and not _DROP.search(ln) and re.search(r"\d", ln)]
-        if keep:
-            out.append(f"[{_strip(t.group(1))}]\n" + "\n".join(head + keep[:20]))
+    cb = _cf_body(xml_text, fs)
+    if cb:
+        out.append(f"[{cb[0]} 본문 현금흐름] (표 단위 배수 {cb[1]}원)\n" + "\n".join(cb[2]))
     for s in secs:
         if s.get("fs") != fs:
             continue
@@ -248,10 +282,9 @@ def _grounded(js, ctx):
 
 def _cf_sum(ctx):
     """발췌 중 현금흐름 조정 표(제목에 '현금흐름')에서 상각 항목 행의 첫 숫자(당기) 합 × 표 단위. 없으면 None"""
-    for blk in ctx.split("\n\n"):
+    B = [b for b in ctx.split("\n\n") if "현금흐름" in b.split("\n", 1)[0]]
+    for blk in sorted(B, key=lambda b: "본문 현금흐름" in b.split("\n", 1)[0]):
         head = blk.split("\n", 1)[0]
-        if "현금흐름" not in head:
-            continue
         m = re.search(r"표 단위 배수 ([\d.e+]+)원", head)
         unit = float(m.group(1)) if m else 1.0
         tot, hit = 0.0, 0
@@ -476,6 +509,57 @@ def gap_rows(con, since="2025"):
     print(f"[verify_ai] 상각비 빈칸 {sum(st.values()):,}칸 · {len({o[0] for o in out}):,}사 · {dict(sorted(st.items()))}", flush=True)
     out.sort(key=lambda o: (o[1], _ORD.index(o[2]), o[8]), reverse=True)
     return [o[:8] for o in out]
+
+
+def regap(con, fields=("gap1", "jump2")):
+    """AI 0원 — 탈락·보류한 답을 고친 읽기 방식(현금흐름표 본문·재무상태표 줄)으로 다시 검산(2026-12-28). 확정 = 구성 합계가 원문 현금흐름의 상각 합계와 일치.
+    사용권 상각이 원문에 있는데 답에 없으면 일치해도 보류(현금흐름 표가 사용권을 빠뜨린 회사일 수 있음). '유형에 포함' 판정은 유형 변동표에 사용권 행이 실제로 있을 때만"""
+    from collections import Counter
+    from business import fetch_document_xml
+    from notes_v2 import extract_notes_v2
+    nm = {r[0]: r[1] for r in con.execute("SELECT corp_code, corp_name FROM company")}
+    rows = con.execute(f"SELECT * FROM ai_verify WHERE field IN ({','.join('?' * len(fields))}) AND COALESCE(reason,'') NOT LIKE '%[근거확인]%' ORDER BY rcept_no", fields).fetchall()
+    print(f"[재검산] 대상 {len(rows)}행 · 보고서 {len({r[12] for r in rows})}건", flush=True)
+    st, pl, bd, shown, cache, near = Counter(), Counter(), Counter(), 0, (None, None, None), lambda a, b: abs(a - b) <= max(min(1e6, b * .02), b * .005)
+    for r in rows:
+        try:
+            if cache[0] != r[12]:
+                xml = fetch_document_xml(r[12]); cache = (r[12], xml, extract_notes_v2(xml))
+            xml, secs = cache[1:]
+        except Exception as e:  # noqa
+            st["원문실패"] += 1; continue
+        fs = r[3]; ctx = _render(secs, fs, xml); cf = _cf_sum(ctx); place = _rou_place(xml, fs, ctx); cb = _cf_body(xml, fs)
+        pl[str(place)] += 1; bd["본문 있음" if cb else "본문 없음"] += 1
+        if place is None and shown < 6:                      # 아직도 못 읽는 원문 구조 확인용
+            shown += 1; T = [re.sub(r"\s+", "", re.sub(r"<[^>]+>", "", x)) for x in re.findall(r"<TITLE[^>]*>(.*?)</TITLE>", xml, flags=re.S | re.I)]
+            k = xml.find("유형자산"); print(f"  [판별불가] {nm.get(r[0])} {fs} {r[12]} 제목 {[t[:18] for t in T if '재무' in t or '현금' in t][:10]} · 원문 {xml[max(0, k - 160):k + 160]!r}", flush=True)
+        comp = {k: float(v) for k, v in (json.loads(r[11] or "{}") or {}).items() if v not in (None, "", 0)}
+        tot = sum(comp.values()); rou, ppe = comp.get("사용권", 0.0), comp.get("유형", 0.0); body = "\n\n".join(b for b in ctx.split("\n\n") if not b.startswith("[재무상태표 본문]")); v = None
+        if not comp:
+            why = "AI 답 없음"
+        elif not cf:
+            why = "현금흐름 상각 합계 없음"
+        elif near(tot, cf):
+            if not rou and "사용권" in body:
+                why = "일치하나 사용권 상각이 답에 없음"
+            else:
+                v, why = tot, "합계 = 현금흐름 상각"
+        elif rou and near(tot - rou, cf):
+            if place == "sep":
+                v, why = tot, "현금흐름에 사용권 상각 누락(재무상태표에 사용권자산 별도)"
+            elif place == "in" and (_rou_in_ppe(body, ppe, rou) or _rou_in_ppe(body, ppe + rou, rou)):
+                v, why = tot - rou, "사용권 상각이 유형자산에 포함(이중계상 제거)"
+            else:
+                why = "사용권 포함 여부 불명"
+        else:
+            why = "현금흐름 상각 합계와 불일치"
+        st[("확정 " if v else "보류 ") + why] += 1
+        print(f"  [{'확정' if v else '보류'}] {r[4]} {nm.get(r[0], r[0])} {r[1]} {r[2]} {fs} {r[12]} · 합 {tot/1e8:,.2f} {({k: round(x/1e8, 2) for k, x in comp.items()})} · 현금흐름 {'-' if not cf else f'{cf/1e8:,.2f}'} · 사용권 {place} → {'-' if not v else f'{v/1e8:,.2f}'} · {why}", flush=True)
+        if v:
+            con.execute("UPDATE ai_verify SET ai_val=?, reason=? WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=? AND field=?",
+                        (v, f"[합계확인] [근거확인] [재검산1228: {why}] " + re.sub(r"^\[합계(확인|불일치)\] ", "", str(r[10] or "")), *tuple(r)[:4], r[4]))
+    con.commit()
+    print(f"[재검산] 결과 {dict(st)}\n[재검산] 사용권 판별 {dict(pl)} · 현금흐름표 {dict(bd)}", flush=True)
 
 
 def show_rows(con, field="gap1", n=40):
