@@ -521,13 +521,22 @@ def regap(con, fields=("gap1", "jump2")):
     rows = con.execute(f"SELECT * FROM ai_verify WHERE field IN ({','.join('?' * len(fields))}) AND COALESCE(reason,'') NOT LIKE '%[근거확인]%' ORDER BY rcept_no", fields).fetchall()
     print(f"[재검산] 대상 {len(rows)}행 · 보고서 {len({r[12] for r in rows})}건", flush=True)
     st, pl, bd, shown, cache, near = Counter(), Counter(), Counter(), 0, (None, None, None), lambda a, b: abs(a - b) <= max(min(1e6, b * .02), b * .005)
-    for r in rows:
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    rns = list(dict.fromkeys(r[12] for r in rows)); ex = ThreadPoolExecutor(5); fut = {}; t0 = time.time()
+    def _need(k):                                          # 앞으로 볼 원문 12건만 미리 받아 둠(메모리)
+        for q in rns[k:k + 12]:
+            if q not in fut:
+                fut[q] = ex.submit(fetch_document_xml, q)
+    for n, r in enumerate(rows):
         try:
             if cache[0] != r[12]:
-                xml = fetch_document_xml(r[12]); cache = (r[12], xml, extract_notes_v2(xml))
+                k = rns.index(r[12]); _need(k); xml = fut[r[12]].result(); fut[r[12]] = None; cache = (r[12], xml, extract_notes_v2(xml))
             xml, secs = cache[1:]
         except Exception as e:  # noqa
             st["원문실패"] += 1; continue
+        if n % 25 == 24:
+            con.commit(); print(f"[재검산] {n + 1}/{len(rows)} · {(time.time() - t0) / 60:.0f}분", flush=True)
         fs = r[3]; ctx = _render(secs, fs, xml); cf = _cf_sum(ctx); place = _rou_place(xml, fs, ctx); cb = _cf_body(xml, fs)
         pl[str(place)] += 1; bd["본문 있음" if cb else "본문 없음"] += 1
         if place is None and shown < 6:                      # 아직도 못 읽는 원문 구조 확인용
