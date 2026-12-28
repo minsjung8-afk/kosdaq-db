@@ -233,10 +233,15 @@ def fill_holders(con):
     print(f"[주주표] 비어 있던 {len(L)}사 중 {ok}사 채움 · 남음 {len(no)} {why} · 예) {', '.join(no[:30])}", flush=True)
 
 
+HM_FIX = {"095570": "https://www.ajnetworks.co.kr/"}      # DART 등록 주소(ajnet.co.kr)가 응답하지 않아 실제 홈페이지로 바꿔 씀(2026-12-28 확인)
+
+
 def _target(con, n):
     """시가총액 상위 40% + 나머지는 시총 순위에서 고르게(소형사 포함) — 대형사만 보면 성공률이 부풀려짐"""
     L = [dict(r) for r in con.execute("""SELECT c.corp_code, c.corp_name, c.stock_code, c.hm_url, c.sector_krx FROM company c JOIN price_summary p USING(stock_code)
          WHERE p.mcap IS NOT NULL AND p.asof=(SELECT MAX(q.asof) FROM price_summary q WHERE q.stock_code=p.stock_code) AND c.corp_name NOT LIKE '%스팩%' AND c.corp_name NOT LIKE '%기업인수목적%' ORDER BY p.mcap DESC""")]
+    for x in L:
+        x["hm_url"] = HM_FIX.get(x["stock_code"], x["hm_url"])
     L = list({x["corp_code"]: x for x in L}.values())          # 회사당 한 번만(12-27 첫 시험에서 같은 회사를 수십 번 처리한 실수 방지)
     a = int(n * .4); rest = L[a:]; m = n - a; pick = L[:a] + [rest[int(i * len(rest) / m)] for i in range(m)] if m and rest else L[:n]
     for sc in ("006360", "086520", "047820"):                 # 시안 회사는 반드시 포함
@@ -293,14 +298,14 @@ def run(con, n=100, usd=5.0, minutes=None):
     print(f"[보강] 대상 {len(T)}사(주소 없음 {sum(not t['hm_url'] for t in T)}) · {C} · 비용 사진 ${cost['사진']:.3f} 매출 ${cost['매출']:.3f}", flush=True)
 
 
-def rephoto(con, names=None, usd=15.0, minutes=150):
+def rephoto(con, names=None, usd=12.0, minutes=110):
     """사진 다시 고르기(2026-12-28 사용자 '상관 없는 내용이 들어간 경우도 있음'): 매출 구성을 알려 주고 주력 제품 사진만. names 없으면 사진이 있던 회사 + 못 고른 회사 전부.
     새로 고른 결과가 항상 옛것을 대신함 — 마땅한 것이 없으면 비움"""
     import anthropic
     import time
     t0 = time.time(); _tables(con); cl = anthropic.Anthropic(); T = _target(con, 10 ** 6)
     old = {r[0]: (r[1], r[2] or "") for r in con.execute("SELECT corp_code, json, note FROM brief_photo")}
-    T = [t for t in T if t["hm_url"] and (t["corp_name"] in names if names else not old.get(t["corp_code"], ("", ""))[1].startswith("v2") and not re.match(r"접속 실패|수집 거부", old.get(t["corp_code"], ("", ""))[1]))]
+    T = [t for t in T if t["hm_url"] and (t["corp_name"] in names if names else not old.get(t["corp_code"], ("", ""))[1].startswith("v2") and (t["stock_code"] in HM_FIX or not re.match(r"접속 실패|수집 거부", old.get(t["corp_code"], ("", ""))[1])))]
     print(f"[재선별] 대상 {len(T)}사", flush=True); cost, C = 0.0, {}
     with ThreadPoolExecutor(10) as ex:
         F = {ex.submit(_photo_one, cl, "claude-sonnet-5-5", t["corp_name"], t["sector_krx"], t["hm_url"], _products(con, t["corp_code"])): t for t in T}
