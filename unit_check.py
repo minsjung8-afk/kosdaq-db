@@ -161,7 +161,7 @@ def apply(d):
         rs["summary"] = _walk(rs["summary"], fn)
         if len(log) > n0:
             rs["summary"]["_unit_fix"] = log[n0:]
-    g = lambda t: fix_pair(t, log)
+    g = lambda t: re.sub(r"null\s*(?:로\s*)?처리", "표시하지 않음", fix_pair(t, log)) if isinstance(t, str) else t   # AI 요약에 남은 'null 처리' 표현(ESR켄달스퀘어리츠)
     for k in ("review_points", "rating_summary"):
         if d.get(k):
             d[k] = _walk(d[k], g)
