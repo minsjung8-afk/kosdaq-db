@@ -909,6 +909,11 @@ def main():
                 __import__("fs_check").rev_missing(con)
             elif _n == "튐빈칸":                          # 12-26: 상각비 빈칸 전체를 원문으로 판정(시험 39건 중 근거확인분 원문 행 대조 완료). 반영은 '튐빈칸반영'
                 _va.run_rows(con, _va.gap_rows(con), "claude-sonnet-5-5", a.budget or 8, "gap1")
+            elif _n == "튐종합":                           # 12-28 사용자 '표본으로 효과 확인하고 넓혀줘'·'다 진행해': 전체 2차 판정 + 리츠 결산기별 → 검산 → 반영(묶음 안전장치 da_guard 그대로)
+                _va.reit_kpi(con); _b = a.budget or 12
+                _va.run_rows(con, _va.second_rows(con), "claude-sonnet-5-5", _b, "gap2"); _va.run_rows(con, _va.reit_rows(con), "claude-sonnet-5-5", 4, "reit1")
+                _va.regap(con, ("gap2", "reit1")); _va.reit_assemble(con)
+                _va.merge_redo(con, ("jump3", "gap1", "gap2")); _va.apply_jump(con); _va.reit_kpi(con); con.commit(); __import__("da_guard").check(con)
             elif _n.startswith("튐2차"):                   # 12-28: 고친 발췌로 다시 묻고 바로 검산(값 변경 없음). 'AI판정튐2차40' = 표본 40건, 'AI판정튐2차' = 전체. 반영은 '튐2차반영'
                 if _n == "튐2차반영":
                     _va.merge_redo(con, ("jump3", "gap1", "gap2")); _va.apply_jump(con); con.commit(); __import__("da_guard").check(con)

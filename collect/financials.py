@@ -856,6 +856,18 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
             if k.get("da") is not None and abs(k["da"] - _mv) > _mv * 0.005:
                 rejects.append((k.get("da_src"), k["da"], f"원문확인값으로 교체({_mv:.0f})"))
             k["da"], k["da_src"] = _mv, "원문확인"
+        if k.get("da") is None:
+            _amt = lambda sj, pat: [abs(r.get("thstrm_amount") or 0) for r in rows if r["sj_div"] in sj and _re.search(pat, _norm_nm(r["account_nm"] or "")) and (r.get("thstrm_amount") or 0)]
+            _nmc = con.execute("SELECT corp_name FROM company WHERE corp_code=?", (corp_code,)).fetchone()
+            if _nmc and _re.search(r"(?<!메)리츠|REIT|부동산투자회사", _nmc[0] or ""):
+                # 2026-12-28 사용자 'ESR켄달스퀘어리츠 EBITDA 비어있네': 별도 재무상태표에 자회사·관계기업 지분만 있고 상각할 자산(투자부동산·유형·무형·사용권)이 없으면 상각비는 0
+                _bs, _dep = [r for r in rows if r["sj_div"] == "BS"], _amt(("BS",), r"투자부동산|유형자산|무형자산|사용권|건물|임차권|영업권")
+                if ta and len(_bs) >= 8 and sum(_dep) < ta * 0.001 and not _amt(("IS", "CIS", "CF"), r"상각"):
+                    k["da"], k["da_src"] = 0.0, "상각 대상 자산 없음"
+                else:                                  # 손익계산서와 현금흐름표에 같은 감가상각비가 적혀 있으면 직전 기간과 차이가 커도 원문값(NH올원리츠 2026 반기 37.0억)
+                    _i, _c = _amt(("IS", "CIS"), r"^감가상각비$"), _amt(("CF",), r"^감가상각비$")
+                    if _i and _c and abs(_i[0] - _c[0]) <= _c[0] * 0.001 and cands[0][1]:
+                        k["da"], k["da_src"] = cands[0][1], "본문(손익·현금흐름 일치)"
         if k.get("da_src") == "da_notes":
             try:
                 ns = con.execute("SELECT src FROM da_notes WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", (corp_code, bsns_year, reprt_code, fs_div)).fetchone()

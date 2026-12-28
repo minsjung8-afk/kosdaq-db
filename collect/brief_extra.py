@@ -21,7 +21,8 @@ P_PHOTO = """회사 '{nm}'({ind}) 홈페이지 사진이다. 여신 심사역이
 {prod}
 
 넣을 수 있는 사진: 위 매출 구성에 있는 제품·상품의 실물, 그 제품을 만드는 공장·설비, 건설·플랜트·운송·에너지처럼 시설 자체가 사업이면 시공 실적·선박·발전소 등, 콘텐츠·게임·소프트웨어·플랫폼 회사면 작품·게임·프로그램 화면.
-넣지 않는 사진(하나라도 해당하면 제외): 매출이 작은 부가 서비스·앱 안내(제조·유통사의 고객용 앱 화면 포함), 글자·설명문이 많은 이미지·배너·도표·개념도·인증서, 사옥·전시회·행사·기념식·상품권·사회공헌, 사람·풍경·추상 그림 같은 분위기 사진, 무엇인지 확실하지 않은 사진, 이미 고른 것과 같은 제품.
+제품 이름이 위 글과 똑같지 않아도 그 종류에 속하면 넣는다(예: '반도체 장비' 회사의 본더·테스터).
+넣지 않는 사진(하나라도 해당하면 제외): 속옷·수영복 착용 모델, 매출이 작은 부가 서비스·앱 안내(제조·유통사의 고객용 앱 화면 포함), 글자·설명문이 많은 이미지·배너·도표·개념도·인증서, 사옥·전시회·행사·기념식·상품권·사회공헌, 사람·풍경·추상 그림 같은 분위기 사진, 무엇인지 확실하지 않은 사진, 이미 고른 것과 같은 제품.
 주력 제품부터 최대 4장, 서로 다른 제품으로. 확실히 맞는 것만 넣고, 1~2장뿐이거나 하나도 없어도 된다(억지로 채우지 않는다).
 사진 위 검은 띠의 'No. 번호'가 그 사진의 번호이고, 바로 앞에 같은 [번호]의 글이 있다. i에는 반드시 그 사진에 새겨진 번호를 적는다. 먼저 see에 사진에 실제로 보이는 것을 적고, prod에 위 매출 구성 중 해당하는 줄 번호를 적는다. 해당하는 줄이 없으면 고르지 않는다.
 설명(cap)은 18자 이내 제품·사업 이름. 대체글·주변글·메뉴에 없는 모델명·수치는 지어내지 않는다.
@@ -95,7 +96,7 @@ def _tag(im, i):
 P_CHK = """회사 '{nm}' 요약자료에 넣을 제품·사업 사진과 설명이다. 사진 위 검은 띠의 'No. 번호'가 그 사진의 번호다. 사진을 하나씩 따로 보고 확인한다.
 매출 구성:
 {prod}
-각 사진에 대해: read = 사진 속 포장·간판·기계에 실제로 읽히는 제품명이나 글자(없으면 빈칸), ok = 위 매출 구성에 있는 제품·시설·작품의 사진이 확실하면 true, cap = 사진과 정확히 맞는 18자 이내 설명(함께 준 설명이 맞으면 그대로, 틀리면 read와 보이는 것으로 고침. 확실하지 않은 모델명은 빼고 일반 이름으로).
+각 사진에 대해: read = 사진 속 포장·간판·기계에 실제로 읽히는 제품명이나 글자(없으면 빈칸), ok = 회사가 파는 제품·짓는 시설·만드는 작품의 사진이면 true(이름이 매출 구성 글과 똑같지 않아도 그 종류에 속하면 true. 예: '반도체 장비' 회사의 본더·테스터). 사람이 속옷 등을 입은 사진, 글자 위주 이미지, 무엇인지 알 수 없는 사진은 false, cap = 사진과 정확히 맞는 18자 이내 설명(함께 준 설명이 맞으면 그대로, 틀리면 read와 보이는 것으로 고침. 확실하지 않은 모델명은 빼고 일반 이름으로). 제품·사업 이름만 짧게 적고 색·배치 같은 장면 묘사는 넣지 않는다(좋음: '파렛트 렌탈', 나쁨: '쌓아 둔 연두색 파렛트').
 JSON만 출력: {{"r":[{{"no":번호,"read":"","ok":true/false,"cap":""}}]}}"""
 
 
@@ -355,7 +356,7 @@ def rephoto(con, names=None, usd=12.0, minutes=110, unlisted=None):
     import time
     t0 = time.time(); _tables(con); cl = anthropic.Anthropic(); T = _target(con, 10 ** 6) if not unlisted else _target_unlisted(con, unlisted == "등급")
     old = {r[0]: (r[1], r[2] or "") for r in con.execute("SELECT corp_code, json, note FROM brief_photo")}
-    T = [t for t in T if t["hm_url"] and (t["corp_name"] in names if names else not old.get(t["corp_code"], ("", ""))[1].startswith("v4") and (t["stock_code"] in HM_FIX or not re.match(r"접속 실패|수집 거부", old.get(t["corp_code"], ("", ""))[1])))]
+    T = [t for t in T if t["hm_url"] and (t["corp_name"] in names if names else not old.get(t["corp_code"], ("", ""))[1].startswith("v5") and (t["stock_code"] in HM_FIX or not re.match(r"접속 실패|수집 거부", old.get(t["corp_code"], ("", ""))[1])))]
     print(f"[재선별] 대상 {len(T)}사", flush=True); cost, C = 0.0, {}
     with ThreadPoolExecutor(10) as ex:
         F = {ex.submit(_photo_one, cl, "claude-sonnet-5-5", t["corp_name"], t["sector_krx"], t["hm_url"], _products(con, t["corp_code"])): t for t in T}
@@ -372,7 +373,7 @@ def rephoto(con, names=None, usd=12.0, minutes=110, unlisted=None):
             cost += u; o = json.loads(old[t["corp_code"]][0])["photos"] if old.get(t["corp_code"]) and old[t["corp_code"]][0] else []
             k = ("있음" if o else "없음") + "→" + ("있음" if v else "없음"); C[k] = C.get(k, 0) + 1
             if not note.startswith("오류"):
-                con.execute("INSERT OR REPLACE INTO brief_photo VALUES (?,?,?,datetime('now'))", (t["corp_code"], json.dumps(v, ensure_ascii=False) if v else None, "v4 " + note)); con.commit()
+                con.execute("INSERT OR REPLACE INTO brief_photo VALUES (?,?,?,datetime('now'))", (t["corp_code"], json.dumps(v, ensure_ascii=False) if v else None, "v5 " + note)); con.commit()
             print(f"[재선별] {t['corp_name']} | {note} | 전: {', '.join(p['cap'] for p in o) or '-'} | 후: " + (" / ".join(f"{p['cap']}〔{p['see']}|글자:{p.get('read', '')}{'|전:' + p['was'] if p.get('was') else ''}〕 <{p['src']}>" for p in v["photos"]) if v else "-"), flush=True)
     print(f"[재선별] 완료 {C} · 비용 ${cost:.3f}", flush=True)
 
@@ -381,7 +382,7 @@ def view(con, cc):
     """사이트용 {photos, host, seg, seg_src}"""
     out = {}
     try:
-        r = con.execute("SELECT json FROM brief_photo WHERE corp_code=? AND json IS NOT NULL AND note LIKE 'v4%'", (cc,)).fetchone()
+        r = con.execute("SELECT json FROM brief_photo WHERE corp_code=? AND json IS NOT NULL AND (note LIKE 'v4%' OR note LIKE 'v5%')", (cc,)).fetchone()
         if r:
             out.update(json.loads(r[0]))
         r = con.execute("SELECT json, bsns_year, rcept_no FROM brief_seg WHERE corp_code=? AND json IS NOT NULL", (cc,)).fetchone()

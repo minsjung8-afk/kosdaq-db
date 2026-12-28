@@ -499,8 +499,10 @@ def gap_rows(con, since="2025"):
                             (SELECT r.rcept_no FROM fin_raw r WHERE r.corp_code=k.corp_code AND r.bsns_year=k.bsns_year AND r.reprt_code=k.reprt_code AND r.fs_div=k.fs_div AND r.rcept_no NOT LIKE '%:%' LIMIT 1)
                           FROM fin_kpi k JOIN company c USING(corp_code) WHERE k.bsns_year >= ? AND k.da IS NULL AND k.revenue > 0 AND c.delisted_dt IS NULL""", (since,)).fetchall()
     out, st = [], collections.Counter()
+    short = {r[0] for r in con.execute("SELECT corp_code FROM short_fy")} if con.execute("SELECT 1 FROM sqlite_master WHERE name='short_fy'").fetchone() else set()
     for r in rows:
-        if str(r[9] or "")[:2] in ("64", "65", "66") or re.search(r"캐피탈|은행|카드|증권|보험|금융|스팩|기업인수목적|유동화|리츠|부동산투자회사", r[8] or ""):
+        reit = bool(re.search(_REIT, r[8] or ""))
+        if (reit and r[0] in short) or (not reit and (str(r[9] or "")[:2] in ("64", "65", "66") or re.search(r"캐피탈|은행|카드|증권|보험|금융|스팩|기업인수목적|유동화", r[8] or ""))):   # 3·6개월 결산 리츠는 reit_rows가 결산기별로
             continue
         rn = r[4] if r[4] and ":" not in r[4] else r[10]
         st[f"{r[7]} {r[1]} {r[2]} {'원문있음' if rn else '접수번호없음'}"] += 1
@@ -599,6 +601,49 @@ def reit_gaps(con, since="2024"):
         print(f"[리츠상각] {r[1]} {r[2]} {r[3]} {r[4]} {r[7]} 매출 {r[5]/1e8:,.0f} 영업 {(r[6] or 0)/1e8:,.0f} · 자산: {' / '.join(A)[:260]} · 상각줄: {D[:4]} · 손익: {' / '.join(I)[:220]} · 현금흐름: {' / '.join(C)[:260]}", flush=True)
 
 
+def _reit_cells(con):
+    """상각비가 빈 3·6개월 결산 리츠 칸 → {(cc, y, rc, fs): [(기간말, 개월, 접수번호)]}"""
+    import short_fy
+    out = {}
+    for cc, acc, nm in con.execute("SELECT s.corp_code, s.acc_mt, c.corp_name FROM short_fy s JOIN company c USING(corp_code) WHERE c.delisted_dt IS NULL").fetchall():
+        nul = {tuple(r) for r in con.execute("SELECT bsns_year, reprt_code, fs_div FROM fin_kpi WHERE corp_code=? AND da IS NULL AND revenue > 0 AND bsns_year >= '2024'", (cc,))}
+        if nul:
+            for k, segs in short_fy.cell_segments(con, cc, int(acc or 12)).items():
+                if k in nul:
+                    out[(cc, *k)] = segs
+    return out
+
+
+def reit_rows(con):
+    rows = {(cc, pe, f"P{mo}", fs): (cc, pe, f"P{mo}", fs, 0.0, 0.0, rn, "리츠") for (cc, y, rc, fs), segs in _reit_cells(con).items() for pe, mo, rn in segs}
+    print(f"[verify_ai] 리츠 결산기별 판정 대상 {len(rows)}행", flush=True)
+    return list(rows.values())
+
+
+def reit_assemble(con):
+    """결산기별로 확정된 상각비를 더해 누적 칸 값을 만듦 — 조각이 모두 확정된 칸만"""
+    ok = {tuple(r)[:4]: r[4] for r in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div, ai_val FROM ai_verify WHERE field='reit1' AND reason LIKE '%[근거확인]%' AND ai_val > 0")}
+    nm = {r[0]: r[1] for r in con.execute("SELECT corp_code, corp_name FROM company")}; n = miss = 0
+    for (cc, y, rc, fs), segs in _reit_cells(con).items():
+        v = [ok.get((cc, pe, f"P{mo}", fs)) for pe, mo, _ in segs]
+        if any(x is None for x in v):
+            miss += 1; continue
+        txt = " + ".join(f"{pe} {x / 1e8:,.1f}" for (pe, _, _), x in zip(segs, v))
+        con.execute("INSERT OR REPLACE INTO ai_verify VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (cc, y, rc, fs, "jump2", 0.0, 0.0, sum(v), "A", "", "[합계확인] [근거확인] [리츠 결산기 합산] " + txt, json.dumps({"투자부동산": sum(v)}), segs[0][2], "합산", 0, 0, now()))
+        n += 1; print(f"  [리츠합산] {nm.get(cc)} {y} {rc} {fs} {sum(v) / 1e8:,.1f}억 = {txt}", flush=True)
+    con.commit(); print(f"[verify_ai] 리츠 합산 {n}칸 · 조각 미확정 {miss}칸", flush=True)
+
+
+def reit_kpi(con):
+    """상각비가 빈 리츠의 KPI 재계산('상각 대상 자산 없음 = 0' 규칙 반영)"""
+    from financials import build_kpi
+    L = [tuple(r) for r in con.execute("SELECT DISTINCT k.corp_code, k.bsns_year, k.reprt_code, c.corp_name FROM fin_kpi k JOIN company c USING(corp_code) WHERE k.da IS NULL AND k.revenue > 0") if re.search(_REIT, r[3] or "")]
+    q = "SELECT COUNT(*) FROM fin_kpi k JOIN company c USING(corp_code) WHERE k.da IS NULL AND k.revenue > 0 AND c.corp_name LIKE '%리츠%'"; b = con.execute(q).fetchone()[0]
+    for cc, y, rc, _ in sorted(L, key=lambda x: (x[1], _ORD.index(x[2]))):
+        build_kpi(con, cc, y, rc)
+    con.commit(); print(f"[verify_ai] 리츠 KPI 재계산 {len(L)}건 · 상각비 빈칸 {b} → {con.execute(q).fetchone()[0]}", flush=True)
+
+
 def show_rows(con, field="gap1", n=40):
     """근거확인된 답의 원문 상각 행을 그대로 출력 — 사람이 대조하기 위한 것(값 변경 없음, AI 0)"""
     from business import fetch_document_xml
@@ -689,7 +734,7 @@ def run_rows(con, rows, model, usd, field):
         ctx = _CTX[(rn, fs)]
         if len(ctx) < 50:
             return r, None, "원문 발췌 없음", 0, 0
-        period = f"{y}년 " + {"11011": "연간", "11012": "반기(1~6월 누적)", "11013": "1분기", "11014": "3분기(1~9월 누적)"}[rc]
+        period = f"{y[:4]}년 {int(y[5:])}월 말로 끝나는 당기 {rc[1:]}개월(보고서 표의 당기 열)" if rc[0] == "P" else f"{y}년 " + {"11011": "연간", "11012": "반기(1~6월 누적)", "11013": "1분기", "11014": "3분기(1~9월 누적)"}[rc]
         msg = client.messages.create(model=model, **_think(model), max_tokens=4000, messages=[{"role": "user", "content":     # 12-26 1차 시험: 900이면 답이 중간에 잘려 30건 중 20건이 응답오류
               (PROMPT if site else re.sub(r"- 참고로 사이트 값.*\n", "", PROMPT)).format(period=period, fs="연결" if fs == "CFS" else "별도", a=int(site), b=int(alt)) + ctx + "\n\n계산 과정은 쓰지 말고 위 형식의 JSON 하나만 출력하라. evidence는 200자 이내."}])
         st["tin"] += msg.usage.input_tokens; st["tout"] += msg.usage.output_tokens

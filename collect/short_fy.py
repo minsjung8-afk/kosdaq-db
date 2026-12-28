@@ -162,6 +162,24 @@ def rebuild(con, cc, acc, fym):
     return sorted(set(done))
 
 
+def cell_segments(con, cc, acc):
+    """가상 사업연도 칸 → 그 칸을 이루는 보고서 조각: {(fy, reprt_code, fs): [(period_end, months, rcept_no)]} (rebuild와 같은 규칙, 읽기 전용)"""
+    P = {}
+    for fs, pe, rc, kd, mo in con.execute("SELECT DISTINCT fs_div, period_end, rcept_no, kind, months FROM short_fy_piece WHERE corp_code=?", (cc,)):
+        P[(fs, pe)] = {"rc": rc, "kind": kd, "months": mo, "rows": {}}
+    out = {}
+    for fs in ("CFS", "OFS"):
+        pes = sorted(pe for (f, pe) in P if f == fs)
+        for fe in sorted({_pe_add(pe, (acc - int(pe[5:])) % 12) for pe in pes}):
+            fy = int(fe[:4]) - (1 if acc != 12 else 0)
+            for k in (1, 2, 3, 4):
+                qe = _pe_add(fe, -(12 - 3 * k))
+                segs = _segments(P, fs, _pe_add(fe, -12), qe) if qe in pes else None
+                if segs:
+                    out[(str(fy), CODE[k], fs)] = [(pe, P[(fs, pe)]["months"], P[(fs, pe)]["rc"]) for pe, _ in segs]
+    return out
+
+
 def _has_qd(con):
     return con.execute("SELECT 1 FROM sqlite_master WHERE name='quarters_done'").fetchone() is not None
 
