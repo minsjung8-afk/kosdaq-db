@@ -23,7 +23,7 @@ P_PHOTO = """회사 '{nm}'({ind}) 홈페이지 사진이다. 여신 심사역이
 넣을 수 있는 사진: 위 매출 구성에 있는 제품·상품의 실물, 그 제품을 만드는 공장·설비, 건설·플랜트·운송·에너지처럼 시설 자체가 사업이면 시공 실적·선박·발전소 등, 콘텐츠·게임·소프트웨어·플랫폼 회사면 작품·게임·프로그램 화면.
 넣지 않는 사진(하나라도 해당하면 제외): 매출이 작은 부가 서비스·앱 안내(제조·유통사의 고객용 앱 화면 포함), 글자·설명문이 많은 이미지·배너·도표·개념도·인증서, 사옥·전시회·행사·기념식·상품권·사회공헌, 사람·풍경·추상 그림 같은 분위기 사진, 무엇인지 확실하지 않은 사진, 이미 고른 것과 같은 제품.
 주력 제품부터 최대 4장, 서로 다른 제품으로. 확실히 맞는 것만 넣고, 1~2장뿐이거나 하나도 없어도 된다(억지로 채우지 않는다).
-각 사진은 바로 앞 [번호]의 것이다. 먼저 see에 사진에 실제로 보이는 것을 적고, prod에 위 매출 구성 중 해당하는 줄 번호를 적는다. 해당하는 줄이 없으면 고르지 않는다.
+사진 위 검은 띠의 'No. 번호'가 그 사진의 번호이고, 바로 앞에 같은 [번호]의 글이 있다. i에는 반드시 그 사진에 새겨진 번호를 적는다. 먼저 see에 사진에 실제로 보이는 것을 적고, prod에 위 매출 구성 중 해당하는 줄 번호를 적는다. 해당하는 줄이 없으면 고르지 않는다.
 설명(cap)은 18자 이내 제품·사업 이름. 대체글·주변글·메뉴에 없는 모델명·수치는 지어내지 않는다.
 JSON만 출력: {{"pick":[{{"i":번호,"see":"보이는 것 15자 이내","prod":줄 번호,"text_heavy":true/false,"cap":"설명"}}]}}"""
 P_SEG = """사업보고서 「사업의 내용」에서 이 회사의 부문별(또는 제품별) 매출액 표 하나를 옮긴다. 셀은 ' |'와 줄바꿈으로 나뉘어 있고, 병합 셀 때문에 앞 칸이 빠진 행이 있다.
@@ -84,6 +84,21 @@ def _share(txt, i):
     return int(m.group(1)) if m else None
 
 
+def _tag(im, i):
+    """사진 왼쪽 위에 번호를 새김 — 여러 장을 한꺼번에 주면 AI가 앞뒤 사진의 설명을 바꿔 붙임(2026-12-28 SB성보: 설명이 한 칸씩 밀림)"""
+    from PIL import Image, ImageDraw, ImageFont
+    im = im.copy(); im.thumbnail((420, 420)); cv = Image.new("RGB", (im.width, im.height + 34), "white"); cv.paste(im, (0, 34)); d = ImageDraw.Draw(cv)
+    d.rectangle([0, 0, cv.width, 32], fill="black"); d.text((8, 3), f"No. {i}", fill="white", font=ImageFont.load_default(size=24))
+    b = io.BytesIO(); cv.save(b, "JPEG", quality=82); return base64.b64encode(b.getvalue()).decode()
+
+
+P_CHK = """회사 '{nm}' 요약자료에 넣을 제품·사업 사진과 설명이다. 사진 위 검은 띠의 'No. 번호'가 그 사진의 번호다. 사진을 하나씩 따로 보고 확인한다.
+매출 구성:
+{prod}
+각 사진에 대해: read = 사진 속 포장·간판·기계에 실제로 읽히는 제품명이나 글자(없으면 빈칸), ok = 위 매출 구성에 있는 제품·시설·작품의 사진이 확실하면 true, cap = 사진과 정확히 맞는 18자 이내 설명(함께 준 설명이 맞으면 그대로, 틀리면 read와 보이는 것으로 고침. 확실하지 않은 모델명은 빼고 일반 이름으로).
+JSON만 출력: {{"r":[{{"no":번호,"read":"","ok":true/false,"cap":""}}]}}"""
+
+
 def _photo_one(cl, model, nm, ind, url, prod=("", set(), 0)):
     from PIL import Image
     try:
@@ -101,14 +116,14 @@ def _photo_one(cl, model, nm, ind, url, prod=("", set(), 0)):
         w, h = im.size; key = (w, h, len(c["bytes"]))
         if w < 240 or h < 150 or w / h > 3.6 or h / w > 2.2 or key in seen:
             continue
-        seen.add(key); im.thumbnail((420, 420)); b = io.BytesIO(); im.save(b, "JPEG", quality=80)
-        cand.append((c, base64.b64encode(b.getvalue()).decode()))
+        seen.add(key); cand.append((c, im))
         if len(cand) >= 14:
             break
     if not cand:
         return None, f"사진 후보 없음(쪽 {len(d['pages'])})", 0, 0
     msg = [{"type": "text", "text": P_PHOTO.format(nm=nm, ind=ind or "", prod=prod[0] or "(자료 없음 — 업종에 맞는 제품만)")}]
-    for i, (c, b) in enumerate(cand):
+    for i, (c, im) in enumerate(cand):
+        b = _tag(im, i)
         msg += [{"type": "text", "text": f"[{i}] 대체글: {c['alt'] or '-'} / 주변글: {c['near'][:90] or '-'} / 메뉴: {c['lab'][:30]}"},
                 {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b}}]
     r, usd = _ask(cl, model, msg, 700)
@@ -120,10 +135,28 @@ def _photo_one(cl, model, nm, ind, url, prod=("", set(), 0)):
         used.add(i)
         u = _shown(cand[i][0]["src"])
         if u:
-            out.append({"src": u, "cap": str(p.get("cap") or "")[:24], "page": cand[i][0]["page"], "see": str(p.get("see") or "")[:30], "share": _share(prod[0], p.get("prod"))})
+            out.append({"src": u, "cap": str(p.get("cap") or "")[:24], "page": cand[i][0]["page"], "see": str(p.get("see") or "")[:30], "share": _share(prod[0], p.get("prod")), "_i": i})
         else:
             cut += 1
-    note = f"후보 {len(cand)} · 선택 {len(out) + cut}" + (f" · 외부 표시 안 됨 {cut}" if cut else "")
+    if out:                                                # 2차 확인: 고른 사진만 다시 보여 주고 설명이 그 사진과 맞는지 검사
+        m2 = [{"type": "text", "text": P_CHK.format(nm=nm, prod=prod[0] or "(자료 없음)")}]
+        for k, p in enumerate(out):
+            m2 += [{"type": "text", "text": f"[{k + 1}] 설명: {p['cap']}"}, {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": _tag(cand[p["_i"]][1], k + 1)}}]
+        r2, u2 = _ask(cl, model, m2, 600); usd += u2; R = {x.get("no"): x for x in (r2 or {}).get("r", []) if isinstance(x, dict)}; keep, drop, fix = [], 0, 0
+        for k, p in enumerate(out):
+            x = R.get(k + 1)
+            if not x or x.get("ok") is not True:
+                drop += 1; continue
+            c2 = str(x.get("cap") or "").strip()[:24]
+            if c2 and c2 != p["cap"]:
+                p["was"] = p["cap"]; p["cap"] = c2; fix += 1
+            p["read"] = str(x.get("read") or "")[:30]; keep.append(p)
+        out = keep; chk = f" · 확인 탈락 {drop} · 설명 고침 {fix}"
+    else:
+        chk = ""
+    for p in out:
+        p.pop("_i", None)
+    note = f"후보 {len(cand)} · 선택 {len(out) + cut}" + (f" · 외부 표시 안 됨 {cut}" if cut else "") + chk
     return ({"host": urlparse(d["base"]).netloc.replace("www.", ""), "photos": out} if out else None), note, usd, len(cand)
 
 
@@ -322,7 +355,7 @@ def rephoto(con, names=None, usd=12.0, minutes=110, unlisted=None):
     import time
     t0 = time.time(); _tables(con); cl = anthropic.Anthropic(); T = _target(con, 10 ** 6) if not unlisted else _target_unlisted(con, unlisted == "등급")
     old = {r[0]: (r[1], r[2] or "") for r in con.execute("SELECT corp_code, json, note FROM brief_photo")}
-    T = [t for t in T if t["hm_url"] and (t["corp_name"] in names if names else not old.get(t["corp_code"], ("", ""))[1].startswith("v3") and (t["stock_code"] in HM_FIX or not re.match(r"접속 실패|수집 거부", old.get(t["corp_code"], ("", ""))[1])))]
+    T = [t for t in T if t["hm_url"] and (t["corp_name"] in names if names else not old.get(t["corp_code"], ("", ""))[1].startswith("v4") and (t["stock_code"] in HM_FIX or not re.match(r"접속 실패|수집 거부", old.get(t["corp_code"], ("", ""))[1])))]
     print(f"[재선별] 대상 {len(T)}사", flush=True); cost, C = 0.0, {}
     with ThreadPoolExecutor(10) as ex:
         F = {ex.submit(_photo_one, cl, "claude-sonnet-5-5", t["corp_name"], t["sector_krx"], t["hm_url"], _products(con, t["corp_code"])): t for t in T}
@@ -339,8 +372,8 @@ def rephoto(con, names=None, usd=12.0, minutes=110, unlisted=None):
             cost += u; o = json.loads(old[t["corp_code"]][0])["photos"] if old.get(t["corp_code"]) and old[t["corp_code"]][0] else []
             k = ("있음" if o else "없음") + "→" + ("있음" if v else "없음"); C[k] = C.get(k, 0) + 1
             if not note.startswith("오류"):
-                con.execute("INSERT OR REPLACE INTO brief_photo VALUES (?,?,?,datetime('now'))", (t["corp_code"], json.dumps(v, ensure_ascii=False) if v else None, "v3 " + note)); con.commit()
-            print(f"[재선별] {t['corp_name']} | {note} | 전: {', '.join(p['cap'] for p in o) or '-'} | 후: " + (" / ".join(f"{p['cap']}〔{p['see']}〕" for p in v["photos"]) if v else "-"), flush=True)
+                con.execute("INSERT OR REPLACE INTO brief_photo VALUES (?,?,?,datetime('now'))", (t["corp_code"], json.dumps(v, ensure_ascii=False) if v else None, "v4 " + note)); con.commit()
+            print(f"[재선별] {t['corp_name']} | {note} | 전: {', '.join(p['cap'] for p in o) or '-'} | 후: " + (" / ".join(f"{p['cap']}〔{p['see']}|글자:{p.get('read', '')}{'|전:' + p['was'] if p.get('was') else ''}〕 <{p['src']}>" for p in v["photos"]) if v else "-"), flush=True)
     print(f"[재선별] 완료 {C} · 비용 ${cost:.3f}", flush=True)
 
 
@@ -348,7 +381,7 @@ def view(con, cc):
     """사이트용 {photos, host, seg, seg_src}"""
     out = {}
     try:
-        r = con.execute("SELECT json FROM brief_photo WHERE corp_code=? AND json IS NOT NULL AND (note LIKE 'v2%' OR note LIKE 'v3%')", (cc,)).fetchone()
+        r = con.execute("SELECT json FROM brief_photo WHERE corp_code=? AND json IS NOT NULL AND note LIKE 'v4%'", (cc,)).fetchone()
         if r:
             out.update(json.loads(r[0]))
         r = con.execute("SELECT json, bsns_year, rcept_no FROM brief_seg WHERE corp_code=? AND json IS NOT NULL", (cc,)).fetchone()
