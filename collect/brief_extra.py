@@ -77,6 +77,13 @@ def _products(con, cc):
     return "\n".join(f"{i + 1}. {a}" + (f" ({float(p):.0f}%)" if p else "") for i, (a, p) in enumerate(L)), {re.sub(r"(사업부문|사업|부문|제품|판매|제조)$", "", y) or y for y in w if len(y) >= 2}, len(L)
 
 
+def _share(txt, i):
+    """매출 구성 i번째 줄의 비중(%) — 없으면 None"""
+    L = txt.split("\n") if txt else []
+    m = re.search(r"\((\d+)%\)$", L[i - 1]) if isinstance(i, int) and 1 <= i <= len(L) else None
+    return int(m.group(1)) if m else None
+
+
 def _photo_one(cl, model, nm, ind, url, prod=("", set(), 0)):
     from PIL import Image
     try:
@@ -113,7 +120,7 @@ def _photo_one(cl, model, nm, ind, url, prod=("", set(), 0)):
         used.add(i)
         u = _shown(cand[i][0]["src"])
         if u:
-            out.append({"src": u, "cap": str(p.get("cap") or "")[:24], "page": cand[i][0]["page"], "see": str(p.get("see") or "")[:30]})
+            out.append({"src": u, "cap": str(p.get("cap") or "")[:24], "page": cand[i][0]["page"], "see": str(p.get("see") or "")[:30], "share": _share(prod[0], p.get("prod"))})
         else:
             cut += 1
     note = f"후보 {len(cand)} · 선택 {len(out) + cut}" + (f" · 외부 표시 안 됨 {cut}" if cut else "")
@@ -305,7 +312,7 @@ def rephoto(con, names=None, usd=12.0, minutes=110):
     import time
     t0 = time.time(); _tables(con); cl = anthropic.Anthropic(); T = _target(con, 10 ** 6)
     old = {r[0]: (r[1], r[2] or "") for r in con.execute("SELECT corp_code, json, note FROM brief_photo")}
-    T = [t for t in T if t["hm_url"] and (t["corp_name"] in names if names else not old.get(t["corp_code"], ("", ""))[1].startswith("v2") and (t["stock_code"] in HM_FIX or not re.match(r"접속 실패|수집 거부", old.get(t["corp_code"], ("", ""))[1])))]
+    T = [t for t in T if t["hm_url"] and (t["corp_name"] in names if names else not old.get(t["corp_code"], ("", ""))[1].startswith("v3") and (t["stock_code"] in HM_FIX or not re.match(r"접속 실패|수집 거부", old.get(t["corp_code"], ("", ""))[1])))]
     print(f"[재선별] 대상 {len(T)}사", flush=True); cost, C = 0.0, {}
     with ThreadPoolExecutor(10) as ex:
         F = {ex.submit(_photo_one, cl, "claude-sonnet-5-5", t["corp_name"], t["sector_krx"], t["hm_url"], _products(con, t["corp_code"])): t for t in T}
@@ -322,7 +329,7 @@ def rephoto(con, names=None, usd=12.0, minutes=110):
             cost += u; o = json.loads(old[t["corp_code"]][0])["photos"] if old.get(t["corp_code"]) and old[t["corp_code"]][0] else []
             k = ("있음" if o else "없음") + "→" + ("있음" if v else "없음"); C[k] = C.get(k, 0) + 1
             if not note.startswith("오류"):
-                con.execute("INSERT OR REPLACE INTO brief_photo VALUES (?,?,?,datetime('now'))", (t["corp_code"], json.dumps(v, ensure_ascii=False) if v else None, "v2 " + note)); con.commit()
+                con.execute("INSERT OR REPLACE INTO brief_photo VALUES (?,?,?,datetime('now'))", (t["corp_code"], json.dumps(v, ensure_ascii=False) if v else None, "v3 " + note)); con.commit()
             print(f"[재선별] {t['corp_name']} | {note} | 전: {', '.join(p['cap'] for p in o) or '-'} | 후: " + (" / ".join(f"{p['cap']}〔{p['see']}〕" for p in v["photos"]) if v else "-"), flush=True)
     print(f"[재선별] 완료 {C} · 비용 ${cost:.3f}", flush=True)
 
@@ -331,7 +338,7 @@ def view(con, cc):
     """사이트용 {photos, host, seg, seg_src}"""
     out = {}
     try:
-        r = con.execute("SELECT json FROM brief_photo WHERE corp_code=? AND json IS NOT NULL", (cc,)).fetchone()
+        r = con.execute("SELECT json FROM brief_photo WHERE corp_code=? AND json IS NOT NULL AND (note LIKE 'v2%' OR note LIKE 'v3%')", (cc,)).fetchone()
         if r:
             out.update(json.loads(r[0]))
         r = con.execute("SELECT json, bsns_year, rcept_no FROM brief_seg WHERE corp_code=? AND json IS NOT NULL", (cc,)).fetchone()
