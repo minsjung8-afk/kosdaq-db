@@ -369,7 +369,7 @@ def rephoto(con, names=None, usd=12.0, minutes=110, unlisted=None, js=False):
         T = _target(con, 10 ** 6) if not unlisted else _target_unlisted(con, unlisted == "등급"); g = lambda t: old.get(t["corp_code"], (None, ""))
         T = [t for t in T if t["hm_url"] and (not names or t["corp_name"] in names) and not g(t)[0] and (names or not g(t)[1].startswith("v6")) and "수집 거부" not in g(t)[1]]
         if not names:
-            hd = T[:300]; T = hd + sorted(T[300:], key=lambda t: 0 if "후보 없음" in g(t)[1] else 1 if "접속 실패" in g(t)[1] else 2)
+            hd = T[:300]; T = hd + sorted(T[300:], key=lambda t: 0 if "후보 없음" in g(t)[1] or re.search(r"확인 탈락 [1-4]", g(t)[1]) else 1 if "접속 실패" in g(t)[1] else 2)
     print(f"[재선별] 대상 {len(T)}사", flush=True); cost, C = 0.0, {}
     with ThreadPoolExecutor(6 if js else 10) as ex:
         F = {ex.submit(_photo_one, cl, "claude-sonnet-5-5", t["corp_name"], t["sector_krx"], t["hm_url"], _products(con, t["corp_code"]), js): t for t in T}
