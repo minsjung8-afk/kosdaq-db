@@ -862,7 +862,11 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
             if _nmc and _re.search(r"(?<!메)리츠|REIT|부동산투자회사", _nmc[0] or ""):
                 # 2026-12-28 사용자 'ESR켄달스퀘어리츠 EBITDA 비어있네': 별도 재무상태표에 자회사·관계기업 지분만 있고 상각할 자산(투자부동산·유형·무형·사용권)이 없으면 상각비는 0
                 _bs, _dep = [r for r in rows if r["sj_div"] == "BS"], _amt(("BS",), r"투자부동산|유형자산|무형자산|사용권|건물|임차권|영업권")
-                if ta and len(_bs) >= 8 and sum(_dep) < ta * 0.001 and not _amt(("IS", "CIS", "CF"), r"상각"):
+                # 투자부동산을 공정가치모형으로 평가하는 리츠는 감가상각을 하지 않음 — 보고서 원문으로 확인한 회사·적용 시작 사업연도만(2026-12-28: 제이알 '2025년 6월 말 원가모형→공정가치모형 전환', SK리츠 2025.06 분기부터 공정가치모형 주석)
+                _fv = {"SK리츠": "2025", "제이알글로벌리츠": "2025"}.get((_nmc[0] or "").strip())
+                if _fv and str(bsns_year) >= _fv:
+                    k["da"], k["da_src"] = 0.0, "투자부동산 공정가치모형(감가상각 없음)"
+                elif ta and len(_bs) >= 8 and sum(_dep) < ta * 0.001 and not _amt(("IS", "CIS", "CF"), r"상각"):
                     k["da"], k["da_src"] = 0.0, "상각 대상 자산 없음"
                 else:                                  # 손익계산서와 현금흐름표에 같은 감가상각비가 적혀 있으면 직전 기간과 차이가 커도 원문값(NH올원리츠 2026 반기 37.0억)
                     _i, _c = _amt(("IS", "CIS"), r"^감가상각비$"), _amt(("CF",), r"^감가상각비$")

@@ -438,7 +438,7 @@ def _scale_guard(con, rows):
         k = tuple(r)[:4]; v = r[7]
         comp = [float(x) for x in (json.loads(r[11] or "{}") or {}).values() if x not in (None, "", 0)]
         b = base.get((k[0], k[3])); q = v / mon[k[2]] / median(b) if b else None
-        why = "단위 의심(1천만원 미만)" if comp and max(comp) < 1e7 else f"다른 기간 월평균의 {q:.3g}배" if q is not None and (q < 0.05 or q > 20) else None
+        why = "단위 의심(1천만원 미만)" if comp and max(comp) < 1e7 else f"다른 기간 월평균의 {q:.3g}배" if q is not None and (q < 0.05 or (q > 20 and v > 0.3 * (rev.get(k) or 0))) else None      # 합병 등으로 실제로 커진 경우(에어제타·구다이글로벌)는 매출 대비 30% 이내면 통과 — 단위 오독이면 1,000배라 걸림
         if why:
             print(f"  [보류-단위] {nm.get(k[0])} {k[1]} {k[2]} {k[3]} AI {v/1e8:,.2f}억 · {why}", flush=True)
         else:
