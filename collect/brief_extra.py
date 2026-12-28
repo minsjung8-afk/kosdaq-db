@@ -24,7 +24,7 @@ P_PHOTO = """회사 '{nm}'({ind}) 홈페이지 사진이다. 여신 심사역이
 제품 이름이 위 글과 똑같지 않아도 그 종류에 속하면 넣는다(예: '반도체 장비' 회사의 본더·테스터).
 넣지 않는 사진(하나라도 해당하면 제외): 속옷·수영복 착용 모델, 매출이 작은 부가 서비스·앱 안내(제조·유통사의 고객용 앱 화면 포함), 글자·설명문이 많은 이미지·배너·도표·개념도·인증서, 사옥·전시회·행사·기념식·상품권·사회공헌, 사람·풍경·추상 그림 같은 분위기 사진, 무엇인지 확실하지 않은 사진, 이미 고른 것과 같은 제품.
 주력 제품부터 최대 4장, 서로 다른 제품으로. 확실히 맞는 것만 넣고, 1~2장뿐이거나 하나도 없어도 된다(억지로 채우지 않는다).
-사진 위 검은 띠의 'No. 번호'가 그 사진의 번호이고, 바로 앞에 같은 [번호]의 글이 있다. i에는 반드시 그 사진에 새겨진 번호를 적는다. 먼저 see에 사진에 실제로 보이는 것을 적고, prod에 위 매출 구성 중 해당하는 줄 번호를 적는다. 해당하는 줄이 없으면 고르지 않는다.
+사진 위 검은 띠의 'No. 번호'가 그 사진의 번호이고, 바로 앞에 같은 [번호]의 글이 있다. i에는 반드시 그 사진에 새겨진 번호를 적는다. 먼저 see에 사진에 실제로 보이는 것을 적고, prod에 위 매출 구성 중 해당하는 줄 번호를 적는다. 해당하는 줄이 없으면 고르지 않는다. 다만 매출 구성이 'PC·모바일·콘솔'이나 '국내·해외'처럼 플랫폼·지역으로만 나뉜 회사는, 그렇게 파는 작품·제품이면 가장 가까운 줄 번호를 적는다.
 설명(cap)은 18자 이내 제품·사업 이름. 대체글·주변글·메뉴에 없는 모델명·수치는 지어내지 않는다.
 JSON만 출력: {{"pick":[{{"i":번호,"see":"보이는 것 15자 이내","prod":줄 번호,"text_heavy":true/false,"cap":"설명"}}]}}"""
 P_SEG = """사업보고서 「사업의 내용」에서 이 회사의 부문별(또는 제품별) 매출액 표 하나를 옮긴다. 셀은 ' |'와 줄바꿈으로 나뉘어 있고, 병합 셀 때문에 앞 칸이 빠진 행이 있다.
@@ -130,6 +130,8 @@ def _photo_one(cl, model, nm, ind, url, prod=("", set(), 0), js=False):
         msg += [{"type": "text", "text": f"[{i}] 대체글: {c['alt'] or '-'} / 주변글: {c['near'][:90] or '-'} / 메뉴: {c['lab'][:30]}"},
                 {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b}}]
     r, usd = _ask(cl, model, msg, 700)
+    if not (r or {}).get("pick"):
+        print(f"  [선택 없음] {nm} 답 {json.dumps(r, ensure_ascii=False)[:200]} · 후보 {[(c['alt'] or c['near'])[:18] for c, _ in cand]}", flush=True)
     out, cut, used = [], 0, set()
     for p in (r or {}).get("pick", [])[:4]:
         i = p.get("i")
@@ -145,7 +147,11 @@ def _photo_one(cl, model, nm, ind, url, prod=("", set(), 0), js=False):
         m2 = [{"type": "text", "text": P_CHK.format(nm=nm, prod=prod[0] or "(자료 없음)")}]
         for k, p in enumerate(out):
             m2 += [{"type": "text", "text": f"[{k + 1}] 설명: {p['cap']}"}, {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": _tag(cand[p["_i"]][1], k + 1)}}]
-        r2, u2 = _ask(cl, model, m2, 600); usd += u2; R = {x.get("no"): x for x in (r2 or {}).get("r", []) if isinstance(x, dict)}; keep, drop, fix = [], 0, 0
+        r2, u2 = _ask(cl, model, m2, 1500); usd += u2
+        if not (r2 or {}).get("r"):                          # 답이 잘리거나 형식이 깨지면 전부 탈락으로 잘못 처리되던 것 → 한 번 더(2026-12-28 현대로템·녹십자)
+            r2, u2 = _ask(cl, model, m2, 2500); usd += u2
+        print(f"  [확인] {nm} {json.dumps(r2, ensure_ascii=False)[:500]}", flush=True)
+        R = {x.get("no"): x for x in (r2 or {}).get("r", []) if isinstance(x, dict)}; keep, drop, fix = [], 0, 0
         for k, p in enumerate(out):
             x = R.get(k + 1)
             if not x or x.get("ok") is not True:
