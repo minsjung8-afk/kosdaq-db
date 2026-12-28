@@ -644,6 +644,21 @@ def reit_kpi(con):
     con.commit(); print(f"[verify_ai] 리츠 KPI 재계산 {len(L)}건 · 상각비 빈칸 {b} → {con.execute(q).fetchone()[0]}", flush=True)
 
 
+def reit_why(con):
+    """리츠 결산기별 판정에서 상각비를 못 찾은 이유(읽기 전용) + 단위 방어로 보류된 행의 매출·자산 규모"""
+    nm = {r[0]: r[1] for r in con.execute("SELECT corp_code, corp_name FROM company")}
+    for r in con.execute("SELECT * FROM ai_verify WHERE field='reit1' AND COALESCE(ai_val,0)=0 ORDER BY corp_code, fs_div, bsns_year"):
+        print(f"[리츠이유] {nm.get(r[0])} {r[1]} {r[2]} {r[3]} {r[12]} · {str(r[10])[:260]}", flush=True)
+    import business as _b
+    for cc, rn in {(r[0], r[1]) for r in con.execute("SELECT corp_code, MAX(rcept_no) FROM ai_verify WHERE field='reit1' AND COALESCE(ai_val,0)=0 GROUP BY corp_code")}:
+        try:
+            t = re.sub(r"\s+", " ", _b._strip(_b.fetch_document_xml(rn)))
+            for m in list(re.finditer(r"[^.]{0,120}(?:공정가치\s*모형|원가\s*모형|감가상각)[^.]{0,160}\.", t))[:6]:
+                print(f"[리츠원문] {nm.get(cc)} {rn} · {m.group(0)[:280]}", flush=True)
+        except Exception as e:  # noqa
+            print(f"[리츠원문] {nm.get(cc)} 실패 {e}", flush=True)
+
+
 def show_rows(con, field="gap1", n=40):
     """근거확인된 답의 원문 상각 행을 그대로 출력 — 사람이 대조하기 위한 것(값 변경 없음, AI 0)"""
     from business import fetch_document_xml

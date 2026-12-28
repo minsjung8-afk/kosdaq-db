@@ -868,6 +868,8 @@ def main():
                 _bx.rephoto(con, usd=a.budget or 30.0, minutes=_left, unlisted=_u)
     elif a.job == "rawdump" and a.type in ("사진비상장:등급", "사진비상장:전체"):   # 2026-12-28 상장사 다음 순서: 등급보유 비상장 → 나머지(매출 순). 한도는 --budget(없으면 5달러)
         __import__("brief_extra").rephoto(con, usd=a.budget or 5.0, unlisted=a.type.split(":")[1])
+    elif a.job == "rawdump" and a.type == "리츠이유":
+        __import__("verify_ai").reit_why(con)
     elif a.job == "rawdump" and a.type == "리츠상각점검":
         __import__("verify_ai").reit_gaps(con)
     elif a.job == "rawdump" and a.type.startswith("사진재선별"):   # 2026-12-28 '대동은 트랙터 등이 들어가야 됨': 주력 제품 기준으로 다시(이름을 주면 그 회사만)
