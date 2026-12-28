@@ -102,14 +102,14 @@ P_CHK = """회사 '{nm}' 요약자료에 넣을 제품·사업 사진과 설명�
 JSON만 출력: {{"r":[{{"no":번호,"read":"","ok":true/false,"cap":""}}]}}"""
 
 
-def _photo_one(cl, model, nm, ind, url, prod=("", set(), 0)):
+def _photo_one(cl, model, nm, ind, url, prod=("", set(), 0), js=False):
     from PIL import Image
     try:
-        d = homepage_img.crawl(url.strip(), words={x for x in prod[1] if len(x) >= 2})
+        d = (__import__("homepage_js") if js else homepage_img).crawl(url.strip(), words={x for x in prod[1] if len(x) >= 2})
     except Exception as e:  # noqa
         return None, f"접속 실패({type(e).__name__})", 0, 0
     if d["blocked"]:
-        return None, "수집 거부(robots)", 0, 0
+        return None, f"수집 거부({d.get('why') or 'robots'})", 0, 0
     cand, seen = [], set()
     for c in d["imgs"]:
         try:
@@ -123,7 +123,7 @@ def _photo_one(cl, model, nm, ind, url, prod=("", set(), 0)):
         if len(cand) >= 14:
             break
     if not cand:
-        return None, f"사진 후보 없음(쪽 {len(d['pages'])})", 0, 0
+        return None, f"사진 후보 없음(쪽 {len(d['pages'])}" + (f" · 찾음 {d['found']} · 외부 표시 안 됨 {d['cut']}" if js else "") + ")", 0, 0
     msg = [{"type": "text", "text": P_PHOTO.format(nm=nm, ind=ind or "", prod=prod[0] or "(자료 없음 — 업종에 맞는 제품만)")}]
     for i, (c, im) in enumerate(cand):
         b = _tag(im, i)
@@ -136,7 +136,7 @@ def _photo_one(cl, model, nm, ind, url, prod=("", set(), 0)):
         if not isinstance(i, int) or not 0 <= i < len(cand) or i in used or p.get("text_heavy") or (prod[2] and not (isinstance(p.get("prod"), int) and 1 <= p["prod"] <= prod[2])):
             continue
         used.add(i)
-        u = _shown(cand[i][0]["src"])
+        u = cand[i][0]["src"] if js else _shown(cand[i][0]["src"])      # js: 수집할 때 우리 사이트 화면에서 보이는지 이미 확인
         if u:
             out.append({"src": u, "cap": str(p.get("cap") or "")[:24], "page": cand[i][0]["page"], "see": str(p.get("see") or "")[:30], "share": _share(prod[0], p.get("prod")), "_i": i})
         else:
@@ -351,17 +351,22 @@ def _target_unlisted(con, rated=True):
     return sorted(L, key=lambda x: (-x["rt"], -(x["rev"] or 0)))
 
 
-def rephoto(con, names=None, usd=12.0, minutes=110, unlisted=None):
+def rephoto(con, names=None, usd=12.0, minutes=110, unlisted=None, js=False):
     """사진 다시 고르기(2026-12-28 사용자 '상관 없는 내용이 들어간 경우도 있음'): 매출 구성을 알려 주고 주력 제품 사진만. names 없으면 사진이 있던 회사 + 못 고른 회사 전부.
     새로 고른 결과가 항상 옛것을 대신함 — 마땅한 것이 없으면 비움"""
     import anthropic
     import time
     t0 = time.time(); _tables(con); cl = anthropic.Anthropic(); T = _target(con, 10 ** 6) if not unlisted else _target_unlisted(con, unlisted == "등급")
     old = {r[0]: (r[1], r[2] or "") for r in con.execute("SELECT corp_code, json, note FROM brief_photo")}
-    T = [t for t in T if t["hm_url"] and (t["corp_name"] in names if names else not old.get(t["corp_code"], ("", ""))[1].startswith("v5") and (t["stock_code"] in HM_FIX or not re.match(r"접속 실패|수집 거부", old.get(t["corp_code"], ("", ""))[1])))]
+    T = [t for t in T if t["hm_url"] and (t["corp_name"] in names if names else not old.get(t["corp_code"], ("", ""))[1].startswith(("v5", "v6")) and (t["stock_code"] in HM_FIX or not re.match(r"접속 실패|수집 거부", old.get(t["corp_code"], ("", ""))[1])))]
+    if js:                                                 # 2026-12-28 '아직 사진 없는 회사도 많네': 사진이 없는 회사만 화면을 그려서 다시(v6). 로봇 거부는 그대로 비움. 후보가 아예 없던 곳 → 접속 실패 → 후보는 있었던 곳 순(각각 중요도 순)
+        T = _target(con, 10 ** 6) if not unlisted else _target_unlisted(con, unlisted == "등급"); g = lambda t: old.get(t["corp_code"], (None, ""))
+        T = [t for t in T if t["hm_url"] and (not names or t["corp_name"] in names) and not g(t)[0] and (names or not g(t)[1].startswith("v6")) and "수집 거부" not in g(t)[1]]
+        if not names:
+            hd = T[:300]; T = hd + sorted(T[300:], key=lambda t: 0 if "후보 없음" in g(t)[1] else 1 if "접속 실패" in g(t)[1] else 2)
     print(f"[재선별] 대상 {len(T)}사", flush=True); cost, C = 0.0, {}
-    with ThreadPoolExecutor(10) as ex:
-        F = {ex.submit(_photo_one, cl, "claude-sonnet-5-5", t["corp_name"], t["sector_krx"], t["hm_url"], _products(con, t["corp_code"])): t for t in T}
+    with ThreadPoolExecutor(6 if js else 10) as ex:
+        F = {ex.submit(_photo_one, cl, "claude-sonnet-5-5", t["corp_name"], t["sector_krx"], t["hm_url"], _products(con, t["corp_code"]), js): t for t in T}
         for f in as_completed(F):
             t = F[f]
             if cost > usd or time.time() - t0 > minutes * 60:
@@ -375,7 +380,7 @@ def rephoto(con, names=None, usd=12.0, minutes=110, unlisted=None):
             cost += u; o = json.loads(old[t["corp_code"]][0])["photos"] if old.get(t["corp_code"]) and old[t["corp_code"]][0] else []
             k = ("있음" if o else "없음") + "→" + ("있음" if v else "없음"); C[k] = C.get(k, 0) + 1
             if not note.startswith("오류"):
-                con.execute("INSERT OR REPLACE INTO brief_photo VALUES (?,?,?,datetime('now'))", (t["corp_code"], json.dumps(v, ensure_ascii=False) if v else None, "v5 " + note)); con.commit()
+                con.execute("INSERT OR REPLACE INTO brief_photo VALUES (?,?,?,datetime('now'))", (t["corp_code"], json.dumps(v, ensure_ascii=False) if v else None, ("v6 " if js else "v5 ") + note)); con.commit()
             print(f"[재선별] {t['corp_name']} | {note} | 전: {', '.join(p['cap'] for p in o) or '-'} | 후: " + (" / ".join(f"{p['cap']}〔{p['see']}|글자:{p.get('read', '')}{'|전:' + p['was'] if p.get('was') else ''}〕 <{p['src']}>" for p in v["photos"]) if v else "-"), flush=True)
     print(f"[재선별] 완료 {C} · 비용 ${cost:.3f}", flush=True)
 
@@ -384,7 +389,7 @@ def view(con, cc):
     """사이트용 {photos, host, seg, seg_src}"""
     out = {}
     try:
-        r = con.execute("SELECT json FROM brief_photo WHERE corp_code=? AND json IS NOT NULL AND (note LIKE 'v4%' OR note LIKE 'v5%')", (cc,)).fetchone()
+        r = con.execute("SELECT json FROM brief_photo WHERE corp_code=? AND json IS NOT NULL AND (note LIKE 'v4%' OR note LIKE 'v5%' OR note LIKE 'v6%')", (cc,)).fetchone()
         if r:
             out.update(json.loads(r[0]))
             # 비중은 제품 하나가 아니라 그 제품이 속한 사업의 것 → 사업 이름과 함께 표시(2026-12-28 AJ네트웍스 네 장이 모두 '매출 65%'(렌탈부문 전체)로 보이던 문제). 화면의 매출비중 막대에 없는 값이면 표시하지 않음
