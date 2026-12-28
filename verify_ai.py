@@ -573,6 +573,23 @@ def second_rows(con, k=None):
     return rows[::max(1, len(rows) // k)][:k] if k else rows
 
 
+_REIT = r"(?<!메)리츠|REIT|부동산투자회사|부동산투자$"
+
+
+def reit_gaps(con, since="2024"):
+    """리츠 상각비 빈칸 점검(읽기 전용, AI·DART 0) — 저장된 재무상태표의 상각 대상 자산과 현금흐름표 계정을 그대로 출력(2026-12-28 사용자 'ESR켄달스퀘어리츠 EBITDA 비어있네')"""
+    rows = [r for r in con.execute("""SELECT c.corp_code, c.corp_name, k.bsns_year, k.reprt_code, k.fs_div, k.revenue, k.op_income, k.rcept_no FROM fin_kpi k JOIN company c USING(corp_code)
+             WHERE k.da IS NULL AND k.revenue > 0 AND k.bsns_year >= ? AND c.delisted_dt IS NULL ORDER BY c.corp_name, k.fs_div, k.bsns_year, k.reprt_code""", (since,)) if re.search(_REIT, r[1] or "")]
+    print(f"[리츠상각] 빈칸 {len(rows)}칸 · {len({r[0] for r in rows})}사", flush=True)
+    for r in rows:
+        F = con.execute("SELECT sj_div, account_nm, thstrm_amount FROM fin_raw WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", (r[0], r[2], r[3], r[4])).fetchall()
+        A = [f"{x[1]} {x[2] / 1e8:,.0f}" for x in F if x[0] == "BS" and x[2] and re.search(r"투자부동산|유형자산|무형자산|사용권|종속|관계기업|자산총계", x[1] or "") and not re.search(r"누계|매각예정부채", x[1])]
+        C = [f"{x[1]} {x[2] / 1e8:,.1f}" for x in F if x[0] == "CF" and x[2] is not None][:9]
+        D = [f"{x[0]}:{x[1]} {(x[2] or 0) / 1e8:,.1f}" for x in F if re.search(r"상각", x[1] or "")]
+        I = [f"{x[1]} {x[2] / 1e8:,.1f}" for x in F if x[0] in ("IS", "CIS") and x[2]][:7]
+        print(f"[리츠상각] {r[1]} {r[2]} {r[3]} {r[4]} {r[7]} 매출 {r[5]/1e8:,.0f} 영업 {(r[6] or 0)/1e8:,.0f} · 자산: {' / '.join(A)[:260]} · 상각줄: {D[:4]} · 손익: {' / '.join(I)[:220]} · 현금흐름: {' / '.join(C)[:260]}", flush=True)
+
+
 def show_rows(con, field="gap1", n=40):
     """근거확인된 답의 원문 상각 행을 그대로 출력 — 사람이 대조하기 위한 것(값 변경 없음, AI 0)"""
     from business import fetch_document_xml
