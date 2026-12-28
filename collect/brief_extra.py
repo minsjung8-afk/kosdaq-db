@@ -69,9 +69,11 @@ def _products(con, cc):
         L += [(f"{x['seg']} {x['item']}".strip(), x["v"][0] / t * 100 if t and x["v"][0] else 0) for x in g["rows"] if "연결조정" not in x["seg"]]
     try:
         b = con.execute(Q_SUM, (cc,)).fetchone(); m = (json.loads(b[0]) if b and b[0] else {}).get("main_products") or []
-        L += [(str(x.get("name") or ""), x.get("revenue_share_pct") or 0) if isinstance(x, dict) else (str(x), 0) for x in (m if isinstance(m, list) else [m])]
+        L += [(str(x.get("name") or ""), x.get("revenue_share_pct") or 0, 1) if isinstance(x, dict) else (str(x), 0) for x in (m if isinstance(m, list) else [m])]
     except Exception:  # noqa
         pass
+    M = [x for x in L if x[2:] and x[1]]                    # 화면의 '주요 제품·매출비중' 막대와 같은 비중을 쓰도록, 그 자료에 비중이 있으면 그것만(성보: 막대 37%인데 사진 옆 13%로 보이던 문제)
+    L = [x[:2] for x in (M or L)]
     L = sorted([x for x in L if x[0]], key=lambda x: -float(x[1] or 0))[:12]
     stop = {"내수", "수출", "국내", "해외", "기타", "제품", "상품", "매출", "사업", "부문", "사업부문", "용역", "서비스", "제조", "판매", "합계", "관련", "포함", "제품매출", "상품매출", "기타매출", "임대", "공사"}
     w = {y.lower() for x in L for y in re.findall(r"[가-힣A-Za-z]{2,}", x[0])} - stop
