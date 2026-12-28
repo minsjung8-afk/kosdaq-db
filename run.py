@@ -860,6 +860,8 @@ def main():
         __import__("homepage_img").sample(con, a.type.split(":", 1)[1].split(","))
     elif a.job == "rawdump" and a.type.startswith("요약보강:"):   # 2026-12-27 사용자 '수집해봐': 상장사 N곳 사진 주소·부문별 매출 시험(상한 5달러) + 빈 주주표
         _v = a.type.split(":")[1]; _x = __import__("brief_extra"); _x.run(con, 0, usd=36.0, minutes=150) if _v == "전체" else _x.run(con, int(_v), usd=5.0)
+    elif a.job == "rawdump" and a.type in ("사진비상장:등급", "사진비상장:전체"):   # 2026-12-28 상장사 다음 순서: 등급보유 비상장 → 나머지(매출 순). 한도는 --budget(없으면 5달러)
+        __import__("brief_extra").rephoto(con, usd=a.budget or 5.0, unlisted=a.type.split(":")[1])
     elif a.job == "rawdump" and a.type.startswith("사진재선별"):   # 2026-12-28 '대동은 트랙터 등이 들어가야 됨': 주력 제품 기준으로 다시(이름을 주면 그 회사만)
         __import__("brief_extra").rephoto(con, a.type.split(":")[1].split(",") if ":" in a.type else None)
     elif a.job == "rawdump" and a.type == "요약점검":        # 2026-12-27 요약자료 양식을 전 회사로 시험 + 보완한 총차입금 확인

@@ -305,12 +305,22 @@ def run(con, n=100, usd=5.0, minutes=None):
     print(f"[보강] 대상 {len(T)}사(주소 없음 {sum(not t['hm_url'] for t in T)}) · {C} · 비용 사진 ${cost['사진']:.3f} 매출 ${cost['매출']:.3f}", flush=True)
 
 
-def rephoto(con, names=None, usd=12.0, minutes=110):
+def _target_unlisted(con, rated=True):
+    """비상장사 — 신용등급 보유사 먼저(rated=True면 그 회사들만), 그다음 매출 큰 순(2026-12-28 사용자 '중요도 순으로 전체 회사')"""
+    L = [dict(r) for r in con.execute("""SELECT c.corp_code, c.corp_name, c.stock_code, c.hm_url, c.sector_krx,
+             EXISTS(SELECT 1 FROM credit_rating r WHERE r.corp_code=c.corp_code) rt,
+             (SELECT MAX(k.revenue) FROM fin_kpi k WHERE k.corp_code=c.corp_code AND k.reprt_code='11011' AND k.bsns_year>='2024') rev
+         FROM company c WHERE c.delisted_dt IS NULL AND COALESCE(c.market,'') NOT IN ('KOSPI','KOSDAQ','KONEX') AND COALESCE(c.hm_url,'')<>''""")]
+    L = [x for x in {x["corp_code"]: x for x in L}.values() if x["rt"] or not rated]
+    return sorted(L, key=lambda x: (-x["rt"], -(x["rev"] or 0)))
+
+
+def rephoto(con, names=None, usd=12.0, minutes=110, unlisted=None):
     """사진 다시 고르기(2026-12-28 사용자 '상관 없는 내용이 들어간 경우도 있음'): 매출 구성을 알려 주고 주력 제품 사진만. names 없으면 사진이 있던 회사 + 못 고른 회사 전부.
     새로 고른 결과가 항상 옛것을 대신함 — 마땅한 것이 없으면 비움"""
     import anthropic
     import time
-    t0 = time.time(); _tables(con); cl = anthropic.Anthropic(); T = _target(con, 10 ** 6)
+    t0 = time.time(); _tables(con); cl = anthropic.Anthropic(); T = _target(con, 10 ** 6) if not unlisted else _target_unlisted(con, unlisted == "등급")
     old = {r[0]: (r[1], r[2] or "") for r in con.execute("SELECT corp_code, json, note FROM brief_photo")}
     T = [t for t in T if t["hm_url"] and (t["corp_name"] in names if names else not old.get(t["corp_code"], ("", ""))[1].startswith("v3") and (t["stock_code"] in HM_FIX or not re.match(r"접속 실패|수집 거부", old.get(t["corp_code"], ("", ""))[1])))]
     print(f"[재선별] 대상 {len(T)}사", flush=True); cost, C = 0.0, {}
