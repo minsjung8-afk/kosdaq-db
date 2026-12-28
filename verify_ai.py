@@ -562,6 +562,17 @@ def regap(con, fields=("gap1", "jump2")):
     print(f"[재검산] 결과 {dict(st)}\n[재검산] 사용권 판별 {dict(pl)} · 현금흐름표 {dict(bd)}", flush=True)
 
 
+def second_rows(con, k=None):
+    """고친 발췌(현금흐름표 본문·재무상태표 줄 포함)로 다시 물을 행: 재검산으로도 확정 못 한 빈칸·튀는 분기 + 아직 묻지 않은 빈칸. k = 고르게 뽑을 표본 수"""
+    rows = [(r[0], r[1], r[2], r[3], r[5] or 0.0, r[6] or 0.0, r[12], "2차-" + r[4]) for r in con.execute(
+        "SELECT * FROM ai_verify WHERE field IN ('gap1','jump2') AND COALESCE(reason,'') NOT LIKE '%[근거확인]%' ORDER BY field, rcept_no DESC").fetchall()]
+    seen = {r[:4] for r in rows} | {tuple(r) for r in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div FROM ai_verify WHERE field IN ('gap1','da_ok')")}
+    n1 = len(rows); rows += [r for r in gap_rows(con) if r[:4] not in seen]
+    rows = list({r[:4]: r for r in rows}.values())
+    print(f"[verify_ai] 2차 대상 {len(rows)}행(다시 묻기 {n1} · 새 빈칸 {len(rows) - n1})", flush=True)
+    return rows[::max(1, len(rows) // k)][:k] if k else rows
+
+
 def show_rows(con, field="gap1", n=40):
     """근거확인된 답의 원문 상각 행을 그대로 출력 — 사람이 대조하기 위한 것(값 변경 없음, AI 0)"""
     from business import fetch_document_xml

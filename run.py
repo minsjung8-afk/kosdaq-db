@@ -860,6 +860,12 @@ def main():
         __import__("homepage_img").sample(con, a.type.split(":", 1)[1].split(","))
     elif a.job == "rawdump" and a.type.startswith("요약보강:"):   # 2026-12-27 사용자 '수집해봐': 상장사 N곳 사진 주소·부문별 매출 시험(상한 5달러) + 빈 주주표
         _v = a.type.split(":")[1]; _x = __import__("brief_extra"); _x.run(con, 0, usd=36.0, minutes=150) if _v == "전체" else _x.run(con, int(_v), usd=5.0)
+    elif a.job == "rawdump" and a.type == "사진전체":          # 2026-12-28 사용자 '그냥 다 진행해': 상장사 → 등급보유 비상장 → 나머지 비상장(매출 순). 시간이 모자라면 다시 실행해 이어서(처리한 회사는 건너뜀)
+        _t0 = __import__("time").time(); _bx = __import__("brief_extra")
+        for _u in (None, "등급", "전체"):
+            _left = 165 - (__import__("time").time() - _t0) / 60
+            if _left > 5:
+                _bx.rephoto(con, usd=a.budget or 30.0, minutes=_left, unlisted=_u)
     elif a.job == "rawdump" and a.type in ("사진비상장:등급", "사진비상장:전체"):   # 2026-12-28 상장사 다음 순서: 등급보유 비상장 → 나머지(매출 순). 한도는 --budget(없으면 5달러)
         __import__("brief_extra").rephoto(con, usd=a.budget or 5.0, unlisted=a.type.split(":")[1])
     elif a.job == "rawdump" and a.type.startswith("사진재선별"):   # 2026-12-28 '대동은 트랙터 등이 들어가야 됨': 주력 제품 기준으로 다시(이름을 주면 그 회사만)
@@ -901,6 +907,12 @@ def main():
                 __import__("fs_check").rev_missing(con)
             elif _n == "튐빈칸":                          # 12-26: 상각비 빈칸 전체를 원문으로 판정(시험 39건 중 근거확인분 원문 행 대조 완료). 반영은 '튐빈칸반영'
                 _va.run_rows(con, _va.gap_rows(con), "claude-sonnet-5-5", a.budget or 8, "gap1")
+            elif _n.startswith("튐2차"):                   # 12-28: 고친 발췌로 다시 묻고 바로 검산(값 변경 없음). 'AI판정튐2차40' = 표본 40건, 'AI판정튐2차' = 전체. 반영은 '튐2차반영'
+                if _n == "튐2차반영":
+                    _va.merge_redo(con, ("jump3", "gap1", "gap2")); _va.apply_jump(con); con.commit(); __import__("da_guard").check(con)
+                else:
+                    _k = _n[len("튐2차"):]; _va.run_rows(con, _va.second_rows(con, int(_k) if _k.isdigit() else None), "claude-sonnet-5-5", a.budget or 1, "gap2")
+                    _va.regap(con, ("gap2",))
             elif _n == "튐빈칸재검산":                    # 12-28: AI 0원 — 원문 표 읽기 버그를 고친 뒤 탈락 341행·보류 행을 다시 검산(사이트 값은 '튐빈칸반영' 전까지 그대로)
                 _va.regap(con)
             elif _n == "튐빈칸반영":
