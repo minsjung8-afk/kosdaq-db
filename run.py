@@ -916,7 +916,9 @@ def main():
                 _va.run_rows(con, _va.second_rows(con), "claude-sonnet-5-5", _b, "gap2"); _va.run_rows(con, _va.reit_rows(con), "claude-sonnet-5-5", 4, "reit1")
                 _va.regap(con, ("gap2", "reit1")); _va.reit_assemble(con)
                 _va.merge_redo(con, ("jump3", "gap1", "gap2")); _va.apply_jump(con); _va.reit_kpi(con); con.commit(); __import__("da_guard").check(con)
-            elif _n == "튐마무리":                          # AI 0원 — 규칙 보완(공정가치 리츠·규모 방어) 뒤 다시 반영
+            elif _n in ("튐마무리", "튐사용권점검"):         # AI 0원 — 규칙 보완 뒤 다시 반영. 사용권점검 = 유형·사용권 이중계상을 원문 표로 전수 점검하고 고친 뒤 반영
+                if _n == "튐사용권점검":
+                    _va.rou_dup(con)
                 _va.apply_jump(con); _va.reit_kpi(con); con.commit(); __import__("da_guard").check(con)
             elif _n.startswith("튐2차"):                   # 12-28: 고친 발췌로 다시 묻고 바로 검산(값 변경 없음). 'AI판정튐2차40' = 표본 40건, 'AI판정튐2차' = 전체. 반영은 '튐2차반영'
                 if _n == "튐2차반영":

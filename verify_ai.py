@@ -546,15 +546,19 @@ def regap(con, fields=("gap1", "jump2")):
             k = xml.find("유형자산"); print(f"  [판별불가] {nm.get(r[0])} {fs} {r[12]} 제목 {[t[:18] for t in T if '재무' in t or '현금' in t][:10]} · 원문 {xml[max(0, k - 160):k + 160]!r}", flush=True)
         comp = {k: float(v) for k, v in (json.loads(r[11] or "{}") or {}).items() if v not in (None, "", 0)}
         tot = sum(comp.values()); rou, ppe = comp.get("사용권", 0.0), comp.get("유형", 0.0); body = "\n\n".join(b for b in ctx.split("\n\n") if not b.startswith("[재무상태표 본문]")); v = None
+        if rou and ppe and _rou_inside(xml, ppe, rou):
+            tot -= rou; rou = 0.0; comp = {k: x for k, x in comp.items() if k != "사용권"}; ins = " · 유형 합계에 사용권 포함(원문 표)"
+        else:
+            ins = ""
         if not comp:
             why = "AI 답 없음"
         elif not cf:
             why = "현금흐름 상각 합계 없음"
         elif near(tot, cf):
-            if not rou and "사용권" in body:
+            if not rou and "사용권" in body and not ins:
                 why = "일치하나 사용권 상각이 답에 없음"
             else:
-                v, why = tot, "합계 = 현금흐름 상각"
+                v, why = tot, "합계 = 현금흐름 상각" + ins
         elif rou and near(tot - rou, cf):
             if place == "sep":
                 v, why = tot, "현금흐름에 사용권 상각 누락(재무상태표에 사용권자산 별도)"
@@ -657,6 +661,64 @@ def reit_why(con):
                 print(f"[리츠원문] {nm.get(cc)} {rn} · {m.group(0)[:280]}", flush=True)
         except Exception as e:  # noqa
             print(f"[리츠원문] {nm.get(cc)} 실패 {e}", flush=True)
+
+
+def _rou_inside(xml_text, ppe, rou):
+    """유형자산 표의 합계(ppe) 안에 사용권 상각(rou)이 이미 들어 있는지 — 원문의 같은 행(또는 같은 열)에서 'rou를 포함한 칸들의 합 = ppe'가 성립할 때만 True
+    (2026-12-28 LIG디펜스앤에어로스페이스 2026 3Q: 유형 821억 = … + 사용권 226억 + … 인데 226억을 또 더함)"""
+    from business import _strip
+    num = lambda c: float(re.sub(r"[^\d.]", "", c)) if re.fullmatch(r"[\s(\-△▲−]*\d[\d,]*(?:\.\d+)?[\s)]*", c) else None
+    for tb in re.findall(r"<TABLE\b.*?</TABLE>", xml_text, flags=re.S | re.I):
+        if "상각" not in tb:
+            continue
+        G = [[re.sub(r"\s+", " ", _strip(c)).strip() for c in re.findall(r"<T[DHEU]\b[^>]*>(.*?)</T[DHEU]>", r, flags=re.S | re.I)] for r in re.findall(r"<TR\b[^>]*>(.*?)</TR>", tb, flags=re.S | re.I)]
+        N = [[num(c) for c in r] for r in G]; w = max((len(r) for r in N), default=0)
+        cols = [[r[len(r) - k] if len(r) >= k else None for r in N] for k in range(1, w + 1)]        # 오른쪽 맞춤(병합 셀 대비)
+        for u in (1.0, 1e3, 1e6):
+            P, R = ppe / u, rou / u; tol = max(1.5, P * 1e-5)
+            hit = lambda L, x: any(abs(v - x) <= max(1.0, x * 1e-6) for v in L)
+            for L in N + cols:
+                L = [v for v in L if v]
+                if len(L) >= 3 and hit(L, P) and hit(L, R):
+                    k = next(i for i, v in enumerate(L) if abs(v - P) <= max(1.0, P * 1e-6))
+                    if abs(sum(L[:k]) - P) <= tol or abs(sum(L) - 2 * P) <= tol or abs(sum(L[k + 1:]) - P) <= tol:
+                        return True
+    return False
+
+
+def rou_dup(con):
+    """AI 0원 — 반영된 AI 상각비 중 유형·사용권을 함께 더한 값의 이중계상을 원문 표로 점검하고, 확인된 것만 사용권을 빼서 고침"""
+    from concurrent.futures import ThreadPoolExecutor
+    from business import fetch_document_xml
+    nm = {r[0]: r[1] for r in con.execute("SELECT corp_code, corp_name FROM company")}; J = []
+    for r in con.execute("SELECT * FROM ai_verify WHERE field IN ('jump2','gap1','gap2') AND ai_val > 0 AND reason LIKE '%[근거확인]%' AND reason NOT LIKE '%이중계상 제거%' AND reason NOT LIKE '%[사용권점검%'").fetchall():
+        c = {k: float(v) for k, v in (json.loads(r[11] or "{}") or {}).items() if v not in (None, "", 0)}
+        if c.get("유형") and c.get("사용권") and c["유형"] > c["사용권"] and abs(sum(c.values()) - r[7]) <= r[7] * 0.005:
+            J.append((tuple(r), c))
+    print(f"[사용권점검] 대상 {len(J)}행 · 보고서 {len({r[12] for r, _ in J})}건", flush=True)
+    J.sort(key=lambda x: x[0][12]); rns = list(dict.fromkeys(r[12] for r, _ in J)); by = {}
+    for r, c in J:
+        by.setdefault(r[12], []).append((r, c))
+    def one(rn):
+        try:
+            x = fetch_document_xml(rn); return [(r, c, _rou_inside(x, c["유형"], c["사용권"])) for r, c in by[rn]]
+        except Exception as e:  # noqa
+            return [(r, c, None) for r, c in by[rn]]
+    n = {True: 0, False: 0, None: 0}
+    with ThreadPoolExecutor(5) as ex:
+        for i, res in enumerate(ex.map(one, rns)):
+            for r, c, d in res:
+                n[d] += 1
+                if d:
+                    v = r[7] - c["사용권"]
+                    print(f"  [이중계상] {nm.get(r[0])} {r[1]} {r[2]} {r[3]} {r[4]} {r[12]} · {r[7]/1e8:,.1f}억 → {v/1e8:,.1f}억 (유형 {c['유형']/1e8:,.1f} 안에 사용권 {c['사용권']/1e8:,.1f})", flush=True)
+                    con.execute("UPDATE ai_verify SET ai_val=?, reason=? WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=? AND field=?",
+                                (v, str(r[10]) + " [사용권점검: 유형 합계에 포함 — 이중계상 제거]", r[0], r[1], r[2], r[3], r[4]))
+                elif d is False:
+                    con.execute("UPDATE ai_verify SET reason=? WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=? AND field=?", (str(r[10]) + " [사용권점검: 이상 없음]", r[0], r[1], r[2], r[3], r[4]))
+            if i % 50 == 49:
+                con.commit(); print(f"[사용권점검] {i + 1}/{len(rns)}", flush=True)
+    con.commit(); print(f"[사용권점검] 이중계상 {n[True]} · 이상 없음 {n[False]} · 원문 실패 {n[None]}", flush=True)
 
 
 def show_rows(con, field="gap1", n=40):
