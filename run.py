@@ -870,9 +870,10 @@ def main():
         import subprocess as _sp
         _sp.run([sys.executable, "-m", "pip", "install", "-q", "playwright"], check=True)
         _t0 = __import__("time").time(); _bx = __import__("brief_extra"); _nm = a.type.split(":")[1].split(",") if ":" in a.type else None
+        _d = __import__("datetime").datetime.now(); _m = _d.hour * 60 + _d.minute          # 다음 정기 실행(00:10 보충·07:00 시세) 전에 끝나도록 — 한도는 시작할 때 한 번만 정함(12-28: 자정을 넘기며 다시 계산돼 보충 작업을 막음)
+        _lim = min(180, min((x - _m) % 1440 for x in (1430, 400)))
         for _u in ((None,) if _nm else (None, "등급", "전체")):
-            _d = __import__("datetime").datetime.now(); _m = _d.hour * 60 + _d.minute          # 다음 정기 실행(00:10 보충·07:00 시세) 전에 끝나도록
-            _left = min(190 - (__import__("time").time() - _t0) / 60, min((x - _m) % 1440 for x in (0, 405)))
+            _left = _lim - (__import__("time").time() - _t0) / 60
             if _left > 5:
                 _bx.rephoto(con, _nm, usd=a.budget or 10.0, minutes=_left, unlisted=_u, js=True)
     elif a.job == "rawdump" and a.type in ("사진비상장:등급", "사진비상장:전체"):   # 2026-12-28 상장사 다음 순서: 등급보유 비상장 → 나머지(매출 순). 한도는 --budget(없으면 5달러)

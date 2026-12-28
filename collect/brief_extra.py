@@ -98,7 +98,7 @@ def _tag(im, i):
 P_CHK = """회사 '{nm}' 요약자료에 넣을 제품·사업 사진과 설명이다. 사진 위 검은 띠의 'No. 번호'가 그 사진의 번호다. 사진을 하나씩 따로 보고 확인한다.
 매출 구성:
 {prod}
-각 사진에 대해: read = 사진 속 포장·간판·기계에 실제로 읽히는 제품명이나 글자(없으면 빈칸), ok = 회사가 파는 제품·짓는 시설·만드는 작품의 사진이면 true(이름이 매출 구성 글과 똑같지 않아도 그 종류에 속하면 true. 예: '반도체 장비' 회사의 본더·테스터). 사람이 속옷 등을 입은 사진, 글자 위주 이미지, 무엇인지 알 수 없는 사진은 false, cap = 사진과 정확히 맞는 18자 이내 설명(함께 준 설명이 맞으면 그대로, 틀리면 read와 보이는 것으로 고침. 확실하지 않은 모델명은 빼고 일반 이름으로). 제품·사업 이름만 짧게 적고 색·배치 같은 장면 묘사는 넣지 않는다(좋음: '파렛트 렌탈', 나쁨: '쌓아 둔 연두색 파렛트').
+각 사진에 대해: read = 사진 속 포장·간판·기계에 실제로 읽히는 제품명이나 글자(없으면 빈칸), ok = 회사가 파는 제품·짓는 시설·만드는 작품의 사진이면 true(이름이 매출 구성 글과 똑같지 않아도 그 종류에 속하면 true. 예: '반도체 장비' 회사의 본더·테스터). 사람이 속옷 등을 입은 사진, 글자 위주 이미지(제목·설명문이 붙은 발표 자료 화면 포함), 어둡거나 흐려 제품을 알아볼 수 없는 배경 사진, 무엇인지 알 수 없는 사진은 false, cap = 사진과 정확히 맞는 18자 이내 설명(함께 준 설명이 맞으면 그대로, 틀리면 read와 보이는 것으로 고침. 확실하지 않은 모델명은 빼고 일반 이름으로). 제품·사업 이름만 짧게 적고 색·배치 같은 장면 묘사는 넣지 않는다(좋음: '파렛트 렌탈', 나쁨: '쌓아 둔 연두색 파렛트').
 JSON만 출력: {{"r":[{{"no":번호,"read":"","ok":true/false,"cap":""}}]}}"""
 
 
@@ -107,7 +107,7 @@ def _photo_one(cl, model, nm, ind, url, prod=("", set(), 0), js=False):
     try:
         d = (__import__("homepage_js") if js else homepage_img).crawl(url.strip(), words={x for x in prod[1] if len(x) >= 2})
     except Exception as e:  # noqa
-        return None, f"접속 실패({type(e).__name__})", 0, 0
+        return None, f"접속 실패({str(e)[:70] if js else type(e).__name__})", 0, 0
     if d["blocked"]:
         return None, f"수집 거부({d.get('why') or 'robots'})", 0, 0
     cand, seen = [], set()
@@ -123,7 +123,7 @@ def _photo_one(cl, model, nm, ind, url, prod=("", set(), 0), js=False):
         if len(cand) >= 14:
             break
     if not cand:
-        return None, f"사진 후보 없음(쪽 {len(d['pages'])}" + (f" · 찾음 {d['found']} · 외부 표시 안 됨 {d['cut']}" if js else "") + ")", 0, 0
+        return None, f"사진 후보 없음(쪽 {len(d['pages'])}" + (f" · 찾음 {d['found']} · 외부 표시 안 됨 {d['cut']} {'/'.join(d.get('why_cut') or [])}" if js else "") + ")", 0, 0
     msg = [{"type": "text", "text": P_PHOTO.format(nm=nm, ind=ind or "", prod=prod[0] or "(자료 없음 — 업종에 맞는 제품만)")}]
     for i, (c, im) in enumerate(cand):
         b = _tag(im, i)
@@ -365,9 +365,11 @@ def rephoto(con, names=None, usd=12.0, minutes=110, unlisted=None, js=False):
     t0 = time.time(); _tables(con); cl = anthropic.Anthropic(); T = _target(con, 10 ** 6) if not unlisted else _target_unlisted(con, unlisted == "등급")
     old = {r[0]: (r[1], r[2] or "") for r in con.execute("SELECT corp_code, json, note FROM brief_photo")}
     T = [t for t in T if t["hm_url"] and (t["corp_name"] in names if names else not old.get(t["corp_code"], ("", ""))[1].startswith(("v5", "v6")) and (t["stock_code"] in HM_FIX or not re.match(r"접속 실패|수집 거부", old.get(t["corp_code"], ("", ""))[1])))]
+    for nm in ("오션인더블유", "포니링크"):                   # 2026-12-29 눈 검사: 글자 위주 화면·무엇인지 모호한 배경 → 비움
+        con.execute("UPDATE brief_photo SET json=NULL, note='v6b 눈 검사 제외' WHERE corp_code IN (SELECT corp_code FROM company WHERE corp_name=?)", (nm,))
     if js:                                                 # 2026-12-28 '아직 사진 없는 회사도 많네': 사진이 없는 회사만 화면을 그려서 다시(v6). 로봇 거부는 그대로 비움. 후보가 아예 없던 곳 → 접속 실패 → 후보는 있었던 곳 순(각각 중요도 순)
         T = _target(con, 10 ** 6) if not unlisted else _target_unlisted(con, unlisted == "등급"); g = lambda t: old.get(t["corp_code"], (None, ""))
-        T = [t for t in T if t["hm_url"] and (not names or t["corp_name"] in names) and not g(t)[0] and (names or not g(t)[1].startswith("v6")) and "수집 거부" not in g(t)[1]]
+        T = [t for t in T if t["hm_url"] and (not names or t["corp_name"] in names) and not g(t)[0] and (names or not (g(t)[1].startswith("v6b") or (g(t)[1].startswith("v6") and not re.search(r"찾음 0|안 됨 [1-9]", g(t)[1])))) and "수집 거부" not in g(t)[1]]
         if not names:
             hd = T[:300]; T = hd + sorted(T[300:], key=lambda t: 0 if "후보 없음" in g(t)[1] or re.search(r"확인 탈락 [1-4]", g(t)[1]) else 1 if "접속 실패" in g(t)[1] else 2)
     print(f"[재선별] 대상 {len(T)}사", flush=True); cost, C = 0.0, {}
@@ -386,7 +388,7 @@ def rephoto(con, names=None, usd=12.0, minutes=110, unlisted=None, js=False):
             cost += u; o = json.loads(old[t["corp_code"]][0])["photos"] if old.get(t["corp_code"]) and old[t["corp_code"]][0] else []
             k = ("있음" if o else "없음") + "→" + ("있음" if v else "없음"); C[k] = C.get(k, 0) + 1
             if not note.startswith("오류"):
-                con.execute("INSERT OR REPLACE INTO brief_photo VALUES (?,?,?,datetime('now'))", (t["corp_code"], json.dumps(v, ensure_ascii=False) if v else None, ("v6 " if js else "v5 ") + note)); con.commit()
+                con.execute("INSERT OR REPLACE INTO brief_photo VALUES (?,?,?,datetime('now'))", (t["corp_code"], json.dumps(v, ensure_ascii=False) if v else None, ("v6b " if js else "v5 ") + note)); con.commit()
             print(f"[재선별] {t['corp_name']} | {note} | 전: {', '.join(p['cap'] for p in o) or '-'} | 후: " + (" / ".join(f"{p['cap']}〔{p['see']}|글자:{p.get('read', '')}{'|전:' + p['was'] if p.get('was') else ''}〕 <{p['src']}>" for p in v["photos"]) if v else "-"), flush=True)
     print(f"[재선별] 완료 {C} · 비용 ${cost:.3f}", flush=True)
 

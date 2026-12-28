@@ -36,6 +36,15 @@ def _browser():
     return _L.b
 
 
+def _shown(u):
+    import requests
+    try:
+        g = requests.get(u, timeout=12, headers={"User-Agent": "Mozilla/5.0 (compatible; kosdaq-db/1.0)", "Referer": SITE})
+        return g.ok and len(g.content) > 8000 and "image" in g.headers.get("content-type", "") and "same-" not in g.headers.get("cross-origin-resource-policy", "")
+    except Exception:  # noqa
+        return False
+
+
 def _robots(cx, base):
     """robots.txt → can_fetch 함수. 서버 오류(5xx)면 규칙을 알 수 없으므로 수집하지 않음"""
     rb = rp.RobotFileParser(); pg = cx.new_page(); txt = ""
@@ -54,12 +63,34 @@ def _robots(cx, base):
 
 
 def crawl(url, pages=8, imgs=24, words=None, secs=80):
+    """회사마다 별도 프로세스로 — 화면이 멈춘 홈페이지 하나가 전체 실행을 붙잡지 않게(2026-12-28 한 시간 멈춤)"""
+    import os, pickle, signal, subprocess, sys, tempfile
+    with tempfile.TemporaryDirectory() as d:
+        o = os.path.join(d, "o.pkl"); pickle.dump((url, pages, imgs, words, secs), open(os.path.join(d, "i.pkl"), "wb"))
+        q = subprocess.Popen([sys.executable, os.path.abspath(__file__), d], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            q.wait(timeout=secs + 100)
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            os.killpg(q.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        q.wait()
+        if not os.path.exists(o):
+            raise TimeoutError("화면 멈춤")
+        r = pickle.load(open(o, "rb"))                       # 바로 위에서 우리 프로세스가 쓴 임시 파일
+    if isinstance(r, str):
+        raise ConnectionError(r)
+    return r
+
+
+def _crawl(url, pages=8, imgs=24, words=None, secs=80):
     t0 = time.time(); words = words or set(); br = _browser(); ver = br.version.split(".")[0]
     cx = br.new_context(user_agent=f"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{ver}.0.0.0 Safari/537.36 kosdaq-db/1.0 (+{SITE})",
                         locale="ko-KR", viewport={"width": 1366, "height": 900}, accept_downloads=False)
     try:
         cx.set_default_timeout(15000)
-        cx.route("**/*", lambda r: r.abort() if r.request.resource_type in ("font", "media") else r.continue_())
         pg = cx.new_page(); got = {}
         pg.on("dialog", lambda d: d.dismiss())
         cx.on("page", lambda p: p.close() if p is not pg and getattr(cx, "_popup", False) else None)
@@ -109,7 +140,14 @@ def crawl(url, pages=8, imgs=24, words=None, secs=80):
                             b = None
                     if b and 12000 < len(b) < 6_000_000:
                         found[v] = {"src": v, "alt": x["alt"], "near": x["near"], "cap": (x["alt"] or x["near"])[:80], "page": here, "lab": lab, "title": title, "bytes": b}
-                for h, t in pg.evaluate(JS_LINK):
+                LK = pg.evaluate(JS_LINK)
+                if len(log) <= 2:                              # 입구 화면(언어 선택·들어가기만 있는 첫 쪽)이면 같은 사이트 링크를 그대로 따라감(메디톡스)
+                    own = [h.split("#")[0] for h, _ in LK if urlparse(h).netloc.replace("www.", "") == host and h.split("#")[0] not in seen]
+                    if 0 < len(set(own)) <= 8:
+                        for v in dict.fromkeys(own):
+                            if can(v) and not re.search(r"\.(pdf|zip|hwp|xlsx?)$|login|logout|member", v, re.I):
+                                seen.add(v); queue.append((v, "입구"))
+                for h, t in LK:
                     v = h.split("#")[0]
                     if urlparse(v).netloc.replace("www.", "") != host or v in seen or not v.startswith("http") or re.search(r"\.(pdf|zip|jpe?g|png|hwp|xlsx?)$|login|logout|cart|order|member", v, re.I):
                         continue
@@ -139,7 +177,7 @@ def crawl(url, pages=8, imgs=24, words=None, secs=80):
         for c in cand:
             cnt[c["page"]] = cnt.get(c["page"], 0) + 1; (first if cnt[c["page"]] <= 6 else rest).append(c)
         # 우리 사이트(https)에서 불러도 실제로 보이는 주소만 — 같은 출처의 빈 화면을 만들어 브라우저로 확인
-        cx._popup = False; tp = cx.new_page(); tp.route(SITE + "_t", lambda r: r.fulfill(status=200, content_type="text/html", body="<!doctype html><title>t</title>")); tp.goto(SITE + "_t"); out, cut = [], 0
+        cx._popup = False; tp = cx.new_page(); bad = []; tp.on("requestfailed", lambda r: bad.append(str(r.failure)[:60])); tp.on("response", lambda r: bad.append(f"HTTP {r.status}") if not r.ok else None); tp.route(SITE + "_t", lambda r: r.fulfill(status=200, content_type="text/html", body="<!doctype html><title>t</title>")); tp.goto(SITE + "_t"); out, cut, alt = [], 0, 0
         for c in first + rest:
             if len(out) >= imgs or time.time() - t0 > secs + 40:
                 break
@@ -148,15 +186,29 @@ def crawl(url, pages=8, imgs=24, words=None, secs=80):
                 w = tp.evaluate(JS_SHOWN, u)
             except Exception:  # noqa
                 w = 0
+            if w < 200 and _shown(u):                          # 시험 화면에서만 안 보이고 실제로는 보이는 주소가 있어(해성디에스) 종전 방식으로 한 번 더 확인
+                w = 200; alt += 1
             if w >= 200:
                 c["src"] = u; out.append(c)
             else:
                 cut += 1
                 if cut >= 12 and not out:
                     break
-        return {"base": base, "blocked": False, "pages": log, "imgs": out, "cut": cut, "found": len(found)}
+        return {"base": base, "blocked": False, "pages": log, "imgs": out, "cut": cut, "alt": alt, "why_cut": sorted(set(bad))[:3], "found": len(found)}
     finally:
         try:
             cx.close()
         except Exception:  # noqa
             _L.b = None
+
+
+if __name__ == "__main__":
+    import os
+    import pickle
+    import sys
+    _a = pickle.load(open(os.path.join(sys.argv[1], "i.pkl"), "rb"))
+    try:
+        _r = _crawl(*_a)
+    except Exception as e:  # noqa
+        _r = f"{type(e).__name__} {str(e).splitlines()[0][:90] if str(e) else ''}"
+    pickle.dump(_r, open(os.path.join(sys.argv[1], "t.pkl"), "wb")); os.replace(os.path.join(sys.argv[1], "t.pkl"), os.path.join(sys.argv[1], "o.pkl")); os._exit(0)
