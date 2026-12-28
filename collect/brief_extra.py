@@ -387,6 +387,16 @@ def view(con, cc):
         r = con.execute("SELECT json FROM brief_photo WHERE corp_code=? AND json IS NOT NULL AND (note LIKE 'v4%' OR note LIKE 'v5%')", (cc,)).fetchone()
         if r:
             out.update(json.loads(r[0]))
+            # 비중은 제품 하나가 아니라 그 제품이 속한 사업의 것 → 사업 이름과 함께 표시(2026-12-28 AJ네트웍스 네 장이 모두 '매출 65%'(렌탈부문 전체)로 보이던 문제). 화면의 매출비중 막대에 없는 값이면 표시하지 않음
+            ln = {}
+            for t in _products(con, cc)[0].split("\n"):
+                m = re.match(r"\d+\. (.*?)(?:\s*\(.*)? \((\d+)%\)$", t)
+                if m:
+                    ln.setdefault(int(m.group(2)), []).append(m.group(1).strip()[:16])
+            for p in out.get("photos", []):
+                L = ln.get(p.pop("share", None) or -1, [])
+                if len(L) == 1:
+                    p["line"], p["share"] = L[0], next(k for k, v in ln.items() if v is L)
         r = con.execute("SELECT json, bsns_year, rcept_no FROM brief_seg WHERE corp_code=? AND json IS NOT NULL", (cc,)).fetchone()
         if r:
             out["seg"] = {**json.loads(r[0]), "year": r[1], "rcept_no": r[2]}
