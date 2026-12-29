@@ -117,20 +117,23 @@ def hold_list(con):
         print(f"[보류목록] {r[0]}|{r[1]}|{r[2]}|{r[3]}|{e(r[4])}|{e(r[6])}|{r[7]}|{r[8]}|{r[9]}", flush=True)
 
 
-def hold_src(con):
+def hold_src(con, more=None):
     """보류 칸마다 현재·새 값, 같은 회사·기준의 앞뒤 기간, AI 판정, 원문의 상각 행(절 제목·단위·머리 행 포함)을 출력 — 읽기 전용(사람 대조용)"""
     import re
     from business import fetch_document_xml, _strip
     from verify_ai import _sections, _tlines
     e = lambda v: "-" if v is None else f"{v / 1e8:,.2f}"; doc = {}
-    for nm, cc, y, rc, fs, old, osrc in con.execute("SELECT c.corp_name, h.corp_code, h.bsns_year, h.reprt_code, h.fs_div, h.da, h.src FROM da_hold h JOIN company c USING(corp_code) ORDER BY 1,3,4").fetchall():
+    L = con.execute("SELECT c.corp_name, h.corp_code, h.bsns_year, h.reprt_code, h.fs_div, h.da, h.src FROM da_hold h JOIN company c USING(corp_code) ORDER BY 1,3,4").fetchall()
+    for x in more or []:                                   # '카카오/OFS' — 그 회사·기준의 2023년 이후 모든 기간도
+        L += con.execute("SELECT c.corp_name, k.corp_code, k.bsns_year, k.reprt_code, k.fs_div, k.da, k.da_src FROM fin_kpi k JOIN company c USING(corp_code) WHERE c.corp_name=? AND k.fs_div=? AND k.bsns_year>='2023' ORDER BY 3,4", tuple(x.split("/"))).fetchall()
+    for nm, cc, y, rc, fs, old, osrc in L:
         k = (cc, y, rc, fs); cur = con.execute("SELECT da, da_src, rcept_no, revenue, op_income FROM fin_kpi WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", k).fetchone()
         print(f"\n[대조] ## {nm} {y}/{rc}/{fs} 현재 {e(old)}({osrc}) → 새 {e(cur[0])}({cur[1]}) · 매출 {e(cur[3])} 영업이익 {e(cur[4])}", flush=True)
         print("[대조] 앞뒤: " + " · ".join(f"{r[0]}/{r[1]} {e(r[2])}" for r in con.execute("SELECT bsns_year, CASE reprt_code WHEN '11013' THEN '1Q' WHEN '11012' THEN '2Q' WHEN '11014' THEN '3Q' ELSE '연간' END, da FROM fin_kpi WHERE corp_code=? AND fs_div=? AND bsns_year BETWEEN ? AND ? ORDER BY 1, CASE reprt_code WHEN '11013' THEN 1 WHEN '11012' THEN 2 WHEN '11014' THEN 3 ELSE 4 END", (cc, fs, str(int(y) - 1), str(int(y) + 1)))), flush=True)
         for r in con.execute("SELECT field, ai_val, reason, comp FROM ai_verify WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", k):
             print(f"[대조] AI {r[0]} {e(r[1])} {str(r[2])[:160]} {r[3]}", flush=True)
         rns = [r[0] for r in con.execute("SELECT DISTINCT rcept_no FROM fin_raw WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=? AND rcept_no NOT LIKE '%:%'", k)] or [cur[2]]
-        rn = sorted(str(x) for x in rns if x)[-1].split(":")[-1] if any(rns) else None
+        rn = sorted(str(x) for x in rns if x)[-1].split(":")[0] if any(rns) else None      # '접수번호:전기' = 이듬해 보고서의 전년 비교 열
         print(f"[대조] 접수번호 {rn} (후보 {rns})", flush=True)
         try:
             doc[rn] = doc.get(rn) or fetch_document_xml(rn)
