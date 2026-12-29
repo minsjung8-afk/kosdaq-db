@@ -896,6 +896,8 @@ def main():
                 print("[차입확인]", *r[:4], "-" if r[4] is None else f"{r[4] / 1e8:,.1f}억", flush=True)
     elif a.job == "rawdump" and a.type.startswith("견본:"):   # 2026-12-27 요약자료 시안용: 사이트에 공개된 회사 데이터 + 홈페이지 사진 주소·설명 + 사업보고서 매출 표를 로그로
         __import__("homepage_img").dump(con, a.type.split(":", 1)[1].split(","))
+    elif a.job == "rawdump" and a.type == "보류원문":        # 2026-12-29 사용자 '대조해': 보류 칸의 원문 상각 행을 로그로(읽기 전용)
+        __import__("da_guard").hold_src(con)
     elif a.job == "rawdump" and a.type == "보류목록":        # 2026-12-27: 상각비 안전장치가 보류한 칸 전체 목록(읽기 전용)
         __import__("da_guard").hold_list(con)
     elif a.job == "rawdump" and a.type == "계정중복점검":     # 2026-12-26: 같은 이름 계정이 덮어써져 총차입금이 과소인 회사 집계(읽기 전용)

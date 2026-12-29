@@ -117,6 +117,49 @@ def hold_list(con):
         print(f"[보류목록] {r[0]}|{r[1]}|{r[2]}|{r[3]}|{e(r[4])}|{e(r[6])}|{r[7]}|{r[8]}|{r[9]}", flush=True)
 
 
+def hold_src(con):
+    """보류 칸마다 현재·새 값, 같은 회사·기준의 앞뒤 기간, AI 판정, 원문의 상각 행(절 제목·단위·머리 행 포함)을 출력 — 읽기 전용(사람 대조용)"""
+    import re
+    from business import fetch_document_xml, _strip
+    from verify_ai import _sections, _tlines
+    e = lambda v: "-" if v is None else f"{v / 1e8:,.2f}"; doc = {}
+    for nm, cc, y, rc, fs, old, osrc in con.execute("SELECT c.corp_name, h.corp_code, h.bsns_year, h.reprt_code, h.fs_div, h.da, h.src FROM da_hold h JOIN company c USING(corp_code) ORDER BY 1,3,4").fetchall():
+        k = (cc, y, rc, fs); cur = con.execute("SELECT da, da_src, rcept_no, revenue, op_income FROM fin_kpi WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", k).fetchone()
+        print(f"\n[대조] ## {nm} {y}/{rc}/{fs} 현재 {e(old)}({osrc}) → 새 {e(cur[0])}({cur[1]}) · 매출 {e(cur[3])} 영업이익 {e(cur[4])}", flush=True)
+        print("[대조] 앞뒤: " + " · ".join(f"{r[0]}/{r[1]} {e(r[2])}" for r in con.execute("SELECT bsns_year, CASE reprt_code WHEN '11013' THEN '1Q' WHEN '11012' THEN '2Q' WHEN '11014' THEN '3Q' ELSE '연간' END, da FROM fin_kpi WHERE corp_code=? AND fs_div=? AND bsns_year BETWEEN ? AND ? ORDER BY 1, CASE reprt_code WHEN '11013' THEN 1 WHEN '11012' THEN 2 WHEN '11014' THEN 3 ELSE 4 END", (cc, fs, str(int(y) - 1), str(int(y) + 1)))), flush=True)
+        for r in con.execute("SELECT field, ai_val, reason, comp FROM ai_verify WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", k):
+            print(f"[대조] AI {r[0]} {e(r[1])} {str(r[2])[:160]} {r[3]}", flush=True)
+        rns = [r[0] for r in con.execute("SELECT DISTINCT rcept_no FROM fin_raw WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=? AND rcept_no NOT LIKE '%:%'", k)] or [cur[2]]
+        rn = sorted(str(x) for x in rns if x)[-1].split(":")[-1] if any(rns) else None
+        print(f"[대조] 접수번호 {rn} (후보 {rns})", flush=True)
+        try:
+            doc[rn] = doc.get(rn) or fetch_document_xml(rn)
+        except Exception as x:  # noqa
+            print("[대조] 원문 실패", str(x)[:100], flush=True); continue
+        n = 0
+        for sec in _sections(doc[rn]):
+            t = re.search(r"<TITLE[^>]*>(.*?)</TITLE>", sec, flags=re.S | re.I); tt = re.sub(r"\s+", " ", _strip(t.group(1))).strip() if t else ""
+            if not re.search(r"재무제표|현금흐름|주석|재무에 관한|요약", tt) or ("연결" in tt) != (fs == "CFS"):
+                continue
+            unit, head, hd2 = "", "", ""
+            for ln in _tlines(sec):
+                ln = ln.strip()
+                if not ln:
+                    continue
+                m = re.search(r"단위\s*[:：]?\s*\(?\s*(백만원|천원|억원|원)", ln)
+                if m:
+                    unit = m.group(1)
+                if "|" not in ln and len(ln) < 70:
+                    head = ln
+                elif "|" in ln and not re.search(r"\d{3}", re.sub(r"20\d\d", "", ln)):
+                    hd2 = ln
+                if "상각" in ln and re.search(r"\d,\d{3}|\d{4,}", ln) and "|" in ln and not re.search(r"누계|손실누|대손상각|상각후원가|내용연수", ln.split("|")[0]):
+                    n += 1
+                    if n <= 45:
+                        print(f"[대조]  <{tt[:22]}> {head[:34]} ({unit}) [{hd2[:90]}] {ln[:230]}", flush=True)
+        print(f"[대조] 상각 행 {n}줄", flush=True)
+
+
 def accept_listed(con, path="da_accept_1227.json"):
     """사용자가 목록을 보고 승인한 칸만 새 기준으로(2026-12-27 '130칸 승인·나머지 보류'). 이름·기간·기준·새 값(0.1억)이 목록과 모두 같아야 승인.
     나머지 보류 칸은 da_keep에 묶어 계속 직전 값을 보여줌(회사 수 상한 아래로 내려가도 자동으로 풀리지 않음)"""
