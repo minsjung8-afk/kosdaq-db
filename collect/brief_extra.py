@@ -39,6 +39,57 @@ def _tables(con):
     con.execute("CREATE TABLE IF NOT EXISTS brief_seg (corp_code TEXT PRIMARY KEY, bsns_year TEXT, rcept_no TEXT, json TEXT, note TEXT, at TEXT)")
 
 
+def find_home(con, usd=5.0, top=150):
+    """홈페이지 주소가 없는 회사(2026-12-30 사용자 '사진 없는 회사 아직 많네' — 1,626곳): AI가 확실히 아는 공식 주소만 받고, 매출 상위·등급 보유는 웹검색으로 한 번 더. company.hm_url은 바꾸지 않고 home_found에 따로 보관.
+    여기서는 후보일 뿐 — 접속한 화면에 회사 이름·사업자번호가 있어야 쓴다(_photo_one의 chk)"""
+    import anthropic
+    con.execute("CREATE TABLE IF NOT EXISTS home_found (corp_code TEXT PRIMARY KEY, url TEXT, how TEXT, at TEXT)")
+    done = {r[0]: r[1] for r in con.execute("SELECT corp_code, how FROM home_found")}
+    L = [dict(r) for r in con.execute("""SELECT c.corp_code, c.corp_name, c.adres, c.ceo_nm, c.sector_krx, EXISTS(SELECT 1 FROM credit_rating r WHERE r.corp_code=c.corp_code) rt,
+         (SELECT MAX(revenue) FROM fin_kpi k WHERE k.corp_code=c.corp_code AND bsns_year>='2024') rev FROM company c WHERE COALESCE(TRIM(c.hm_url),'')='' AND c.delisted_dt IS NULL""")]
+    L = [x for x in L if not re.search(r"스팩|기업인수목적|유동화|제\d+차|피에프브이|PFV|위탁관리|부동산투자회사", x["corp_name"])]
+    L.sort(key=lambda x: (-x["rt"], -(x["rev"] or 0))); cl = anthropic.Anthropic(); cost = 0.0; n = 0
+    line = lambda i, x: f"[{i}] {x['corp_name']} · 대표 {x['ceo_nm'] or '-'} · {(x['adres'] or '-')[:34]} · {x['sector_krx'] or '-'}"
+    ok = lambda u: u if isinstance(u, str) and re.match(r"https?://[\w.\-]+\.[a-z]{2,}(/\S*)?$", u) and not re.search(r"naver|daum|tistory|saramin|jobkorea|catch\.co|dart\.fss|linkedin|facebook|instagram|youtube|wikipedia|namu\.wiki|wanted\.co", u) else None
+    T = [x for x in L if x["corp_code"] not in done]; Bs = [T[i:i + 25] for i in range(0, len(T), 25)]
+    P = "다음 한국 회사들의 공식 홈페이지 첫 화면 주소를 적어라. 확실히 아는 것만 적고, 조금이라도 불확실하면 null. 모회사·다른 계열사 주소를 대신 적지 말 것(그 회사 전용 화면이 모회사 사이트 안에 있으면 그 화면 주소는 가능).\nJSON만: {\"r\": {\"0\": \"https://…\" 또는 null, …}}\n"
+    with ThreadPoolExecutor(6) as ex:
+        F = {ex.submit(_ask, cl, "claude-sonnet-5-5", P + "\n".join(line(i, x) for i, x in enumerate(b)), 2500): b for b in Bs}
+        for f in as_completed(F):
+            try:
+                r, u = f.result()
+            except Exception as e:  # noqa
+                print(f"[홈페이지] 오류 {type(e).__name__} {str(e)[:90]}", flush=True); continue
+            cost += u; r = (r or {}).get("r") or {}
+            for i, x in enumerate(F[f]):
+                v = ok(r.get(str(i))); n += bool(v)
+                con.execute("INSERT OR REPLACE INTO home_found VALUES (?,?,?,datetime('now'))", (x["corp_code"], v, "AI")); done[x["corp_code"]] = "AI"
+            con.commit()
+    print(f"[홈페이지] 대상 {len(T)}사 · AI가 아는 주소 {n}곳 · ${cost:.2f}", flush=True)
+    has = {r[0] for r in con.execute("SELECT corp_code FROM home_found WHERE url IS NOT NULL")}; W = [x for x in L if x["corp_code"] not in has and done.get(x["corp_code"]) == "AI"][:top]; m = 0
+
+    def web(x):
+        g = cl.messages.create(model="claude-sonnet-5-5", max_tokens=1200, tools=[{"type": "web_search_20250305", "name": "web_search", "max_uses": 1, "user_location": {"type": "approximate", "country": "KR"}}],
+                               messages=[{"role": "user", "content": f"한국 회사의 공식 홈페이지 첫 화면 주소를 웹검색 한 번으로 찾아라: {line(0, x)[4:]}. 채용·기업정보·블로그·모회사 사이트는 안 됨. 못 찾으면 null. 마지막 줄에 JSON만: {{\"u\": \"https://…\" 또는 null}}"}])
+        t = "".join(b.text for b in g.content if getattr(b, "type", "") == "text"); j = re.findall(r"\{[^{}]*\"u\"[^{}]*\}", t); p = PRICES["claude-sonnet-5-5"]
+        ns = getattr(getattr(g.usage, "server_tool_use", None), "web_search_requests", 0) or 0
+        return (json.loads(j[-1]).get("u") if j else None), (g.usage.input_tokens * p[0] + g.usage.output_tokens * p[1]) / 1e6 + ns * 0.01
+    with ThreadPoolExecutor(4) as ex:
+        F = {ex.submit(web, x): x for x in W}
+        for f in as_completed(F):
+            if cost > usd:
+                [g.cancel() for g in F]; print("[홈페이지] 비용 상한", flush=True); break
+            try:
+                v, u = f.result()
+            except Exception as e:  # noqa
+                print(f"[홈페이지] 검색 오류 {type(e).__name__} {str(e)[:120]}", flush=True); continue
+            cost += u; v = ok(v); m += bool(v)
+            con.execute("INSERT OR REPLACE INTO home_found VALUES (?,?,?,datetime('now'))", (F[f]["corp_code"], v, "웹검색")); con.commit()
+    print(f"[홈페이지] 웹검색 {len(W)}사 중 {m}곳 · 합계 ${cost:.2f}", flush=True)
+    print("[홈페이지] 예: " + ", ".join(f"{r[0]}={r[1]}({r[2]})" for r in con.execute("SELECT c.corp_name, h.url, h.how FROM home_found h JOIN company c USING(corp_code) WHERE h.url IS NOT NULL LIMIT 400")), flush=True)
+    return cost
+
+
 def _ask(cl, model, content, mt):
     m = cl.messages.create(model=model, **_think(model), max_tokens=mt, messages=[{"role": "user", "content": content}])
     p = PRICES[model]; usd = (m.usage.input_tokens * p[0] + m.usage.output_tokens * p[1]) / 1e6
@@ -102,7 +153,7 @@ P_CHK = """회사 '{nm}' 요약자료에 넣을 제품·사업 사진과 설명�
 JSON만 출력: {{"r":[{{"no":번호,"read":"","ok":true/false,"cap":""}}]}}"""
 
 
-def _photo_one(cl, model, nm, ind, url, prod=("", set(), 0), js=False):
+def _photo_one(cl, model, nm, ind, url, prod=("", set(), 0), js=False, chk=None):
     from PIL import Image
     try:
         d = (__import__("homepage_js") if js else homepage_img).crawl(url.strip(), words={x for x in prod[1] if len(x) >= 2})
@@ -110,6 +161,10 @@ def _photo_one(cl, model, nm, ind, url, prod=("", set(), 0), js=False):
         return None, f"접속 실패({str(e)[:70] if js else type(e).__name__})", 0, 0
     if d["blocked"]:
         return None, f"수집 거부({d.get('why') or 'robots'})", 0, 0
+    if chk:                                                # 찾아낸 주소(chk=(회사명, 사업자번호)): 그 화면에 회사 이름이나 사업자번호가 있어야 그 회사 홈페이지로 인정
+        tx = re.sub(r"[\s\-·.,()]", "", d.get("text") or "").lower(); n0 = re.sub(r"\(주\)|㈜|주식회사|유한회사|유한책임회사|\(.*?\)|[\s\-·.,&]", "", chk[0]).lower(); bz = re.sub(r"\D", "", chk[1] or "")
+        if not ((len(bz) == 10 and bz in tx) or (len(n0) >= 3 and n0 in tx.replace("&", ""))):
+            return None, "찾은 주소가 그 회사인지 확인 안 됨", 0, 0
     cand, seen = [], set()
     for c in d["imgs"]:
         try:
@@ -120,7 +175,7 @@ def _photo_one(cl, model, nm, ind, url, prod=("", set(), 0), js=False):
         if w < 240 or h < 150 or w / h > 3.6 or h / w > 2.2 or key in seen:
             continue
         seen.add(key); cand.append((c, im))
-        if len(cand) >= 14:
+        if len(cand) >= (18 if js else 14):
             break
     if not cand:
         return None, f"사진 후보 없음(쪽 {len(d['pages'])}" + (f" · 찾음 {d['found']} · 외부 표시 안 됨 {d['cut']} {'/'.join(d.get('why_cut') or [])}" if js else "") + ")", 0, 0
@@ -354,7 +409,16 @@ def _target_unlisted(con, rated=True):
              (SELECT MAX(k.revenue) FROM fin_kpi k WHERE k.corp_code=c.corp_code AND k.reprt_code='11011' AND k.bsns_year>='2024') rev
          FROM company c WHERE c.delisted_dt IS NULL AND COALESCE(c.market,'') NOT IN ('KOSPI','KOSDAQ','KONEX') AND COALESCE(c.hm_url,'')<>''""")]
     L = [x for x in {x["corp_code"]: x for x in L}.values() if x["rt"] or not rated]
+    try:                                                   # 주소가 없던 회사 — 찾아낸 후보 주소(접속해서 회사 이름·사업자번호 확인 후 사용)
+        L += [{**dict(r), "chk": (r["corp_name"], r["bizr_no"])} for r in con.execute("""SELECT c.corp_code, c.corp_name, c.stock_code, h.url hm_url, c.sector_krx, c.bizr_no,
+             EXISTS(SELECT 1 FROM credit_rating r WHERE r.corp_code=c.corp_code) rt, (SELECT MAX(k.revenue) FROM fin_kpi k WHERE k.corp_code=c.corp_code AND k.reprt_code='11011' AND k.bsns_year>='2024') rev
+             FROM home_found h JOIN company c USING(corp_code) WHERE h.url IS NOT NULL AND COALESCE(TRIM(c.hm_url),'')=''""") if r["rt"] or not rated]
+    except Exception as e:  # noqa
+        print(f"[재선별] 찾은 주소 없음({e})", flush=True)
     return sorted(L, key=lambda x: (-x["rt"], -(x["rev"] or 0)))
+
+
+FIN = re.compile(r"금융|은행|보험|증권|지주|홀딩스|투자|신탁|저축|캐피탈|카드|리츠|자산운용")   # 제품 사진이 원래 없는 업종 — 다시 고르지 않음
 
 
 def rephoto(con, names=None, usd=12.0, minutes=110, unlisted=None, js=False):
@@ -369,12 +433,12 @@ def rephoto(con, names=None, usd=12.0, minutes=110, unlisted=None, js=False):
         con.execute("UPDATE brief_photo SET json=NULL, note='v6b 눈 검사 제외' WHERE corp_code IN (SELECT corp_code FROM company WHERE corp_name=?)", (nm,))
     if js:                                                 # 2026-12-28 '아직 사진 없는 회사도 많네': 사진이 없는 회사만 화면을 그려서 다시(v6). 로봇 거부는 그대로 비움. 후보가 아예 없던 곳 → 접속 실패 → 후보는 있었던 곳 순(각각 중요도 순)
         T = _target(con, 10 ** 6) if not unlisted else _target_unlisted(con, unlisted == "등급"); g = lambda t: old.get(t["corp_code"], (None, ""))
-        T = [t for t in T if t["hm_url"] and (not names or t["corp_name"] in names) and not g(t)[0] and (names or not (g(t)[1].startswith("v7") or (g(t)[1].startswith("v6c") and not re.search(r"CERT|SSL|ERR_", g(t)[1])) or (g(t)[1].startswith("v6b") and not re.search(r"CERT|SSL|ERR_", g(t)[1])) or (re.match(r"v6 ", g(t)[1]) and not re.search(r"찾음 0|안 됨 [1-9]", g(t)[1])))) and "수집 거부" not in g(t)[1]]
+        T = [t for t in T if t["hm_url"] and (not names or t["corp_name"] in names) and not g(t)[0] and (names or not (g(t)[1].startswith("v7") or (g(t)[1].startswith("v6") and not re.search(r"CERT|SSL|ERR_|접속 실패|찾음 [1-9]", g(t)[1]) and not ("선택 0" in g(t)[1] and not FIN.search(t["corp_name"] + (t["sector_krx"] or "")))))) and "수집 거부" not in g(t)[1]]
         if not names:
-            hd = T[:300]; T = hd + sorted(T[300:], key=lambda t: 0 if "후보 없음" in g(t)[1] or re.search(r"확인 탈락 [1-4]", g(t)[1]) else 1 if "접속 실패" in g(t)[1] else 2)
+            T = sorted(T, key=lambda t: 0 if t.get("chk") or "후보 없음" in g(t)[1] else 1 if "선택 0" in g(t)[1] else 2)      # 접속 실패는 느리고 성공률이 낮아 맨 뒤
     print(f"[재선별] 대상 {len(T)}사", flush=True); cost, C = 0.0, {}
     with ThreadPoolExecutor(6 if js else 10) as ex:
-        F = {ex.submit(_photo_one, cl, "claude-sonnet-5-5", t["corp_name"], t["sector_krx"], t["hm_url"], _products(con, t["corp_code"]), js): t for t in T}
+        F = {ex.submit(_photo_one, cl, "claude-sonnet-5-5", t["corp_name"], t["sector_krx"], t["hm_url"], _products(con, t["corp_code"]), js, t.get("chk")): t for t in T}
         for f in as_completed(F):
             t = F[f]
             if cost > usd or time.time() - t0 > minutes * 60:
@@ -391,6 +455,7 @@ def rephoto(con, names=None, usd=12.0, minutes=110, unlisted=None, js=False):
                 con.execute("INSERT OR REPLACE INTO brief_photo VALUES (?,?,?,datetime('now'))", (t["corp_code"], json.dumps(v, ensure_ascii=False) if v else None, ("v7 " if js else "v5 ") + note)); con.commit()
             print(f"[재선별] {t['corp_name']} | {note} | 전: {', '.join(p['cap'] for p in o) or '-'} | 후: " + (" / ".join(f"{p['cap']}〔{p['see']}|글자:{p.get('read', '')}{'|전:' + p['was'] if p.get('was') else ''}〕 <{p['src']}>" for p in v["photos"]) if v else "-"), flush=True)
     print(f"[재선별] 완료 {C} · 비용 ${cost:.3f}", flush=True)
+    return cost
 
 
 def photo_stat(con):

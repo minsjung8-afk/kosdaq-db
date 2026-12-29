@@ -69,7 +69,7 @@ def crawl(url, pages=8, imgs=24, words=None, secs=80):
         o = os.path.join(d, "o.pkl"); pickle.dump((url, pages, imgs, words, secs), open(os.path.join(d, "i.pkl"), "wb"))
         q = subprocess.Popen([sys.executable, os.path.abspath(__file__), d], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            q.wait(timeout=secs + 100)
+            q.wait(timeout=secs + 150)
         except subprocess.TimeoutExpired:
             pass
         try:
@@ -103,18 +103,21 @@ def _crawl(url, pages=8, imgs=24, words=None, secs=80):
             except Exception:  # noqa
                 pass
             return r
-        root = url
-        try:
-            can = _robots(cx, root)
-            if not can(root):
-                return {"base": root, "blocked": True, "pages": [], "imgs": []}
-            r = go(root)
-        except Exception:  # noqa
-            root = url.replace("https://", "http://") if url.startswith("https://") else url.replace("http://", "https://")
-            can = _robots(cx, root)
-            if not can(root):
-                return {"base": root, "blocked": True, "pages": [], "imgs": []}
-            r = go(root)
+        sw = url.replace("https://", "http://") if url.startswith("https://") else url.replace("http://", "https://")
+        tw = lambda u: u.replace("://www.", "://") if "://www." in u else u.replace("://", "://www.", 1)
+        r = err = None; slow = 0
+        for root in (url, sw, tw(url), tw(sw)):              # 주소의 https·www가 바뀐 회사가 많아 네 가지로 시도(2026-12-30). 응답이 없는 곳은 두 번까지만
+            try:
+                can = _robots(cx, root)
+                if not can(root):
+                    return {"base": root, "blocked": True, "pages": [], "imgs": []}
+                r = go(root); err = None; break
+            except Exception as x:  # noqa
+                err = x; slow += "Timeout" in type(x).__name__
+                if slow >= 2:
+                    break
+        if err:
+            raise err
         if r and r.status in (401, 403, 429):
             return {"base": pg.url, "blocked": True, "pages": [], "imgs": [], "why": f"HTTP {r.status}"}
         base = pg.url; host = urlparse(base).netloc.replace("www.", "")
@@ -122,6 +125,10 @@ def _crawl(url, pages=8, imgs=24, words=None, secs=80):
             can = _robots(cx, base)
         if not can(base):
             return {"base": base, "blocked": True, "pages": [], "imgs": []}
+        try:
+            text0 = (pg.title() + " " + pg.evaluate("() => (document.body ? document.body.innerText : '')")).replace("\n", " ")[:60000]
+        except Exception:  # noqa
+            text0 = ""
         cx._popup = True
         seen, queue, found, log, lab = {base, root}, [], {}, [], "첫 화면"
         while True:
@@ -178,8 +185,9 @@ def _crawl(url, pages=8, imgs=24, words=None, secs=80):
             cnt[c["page"]] = cnt.get(c["page"], 0) + 1; (first if cnt[c["page"]] <= 6 else rest).append(c)
         # 우리 사이트(https)에서 불러도 실제로 보이는 주소만 — 같은 출처의 빈 화면을 만들어 브라우저로 확인
         cx._popup = False; tp = cx.new_page(); bad = []; tp.on("requestfailed", lambda r: bad.append(str(r.failure)[:60])); tp.on("response", lambda r: bad.append(f"HTTP {r.status}") if not r.ok else None); tp.route(SITE + "_t", lambda r: r.fulfill(status=200, content_type="text/html", body="<!doctype html><title>t</title>")); tp.goto(SITE + "_t"); out, cut, alt = [], 0, 0
+        t1 = time.time()                                    # 표시 확인 시간은 따로(전에는 쪽 읽기가 길면 한 장도 확인 못 하고 끝남 — 아성다이소 206장)
         for c in first + rest:
-            if len(out) >= imgs or time.time() - t0 > secs + 40:
+            if len(out) >= imgs or time.time() - t1 > 50:
                 break
             u = re.sub(r"^http://", "https://", c["src"])
             n0 = len(bad)
@@ -199,7 +207,7 @@ def _crawl(url, pages=8, imgs=24, words=None, secs=80):
                 cut += 1
                 if cut >= 12 and not out:
                     break
-        return {"base": base, "blocked": False, "pages": log, "imgs": out, "cut": cut, "alt": alt, "why_cut": sorted(set(bad))[:3], "found": len(found)}
+        return {"base": base, "blocked": False, "pages": log, "imgs": out, "cut": cut, "alt": alt, "why_cut": sorted(set(bad))[:3], "found": len(found), "text": text0}
     finally:
         try:
             cx.close()
