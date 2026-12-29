@@ -606,6 +606,11 @@ def _da_manual(con):
                 if not cc and e.get("stock_code"):
                     r = con.execute("SELECT corp_code FROM company WHERE stock_code=?", (e["stock_code"],)).fetchone()
                     cc = r[0] if r else None
+                if not cc and e.get("name"):                 # 비상장(종목코드 없음)은 회사명이 정확히 하나일 때만
+                    r = con.execute("SELECT corp_code FROM company WHERE corp_name=?", (e["name"],)).fetchall()
+                    cc = r[0][0] if len(r) == 1 else None
+                    if not cc:
+                        print(f"[da_manual] 회사 못 찾음: {e['name']} ({len(r)}건)", flush=True)
                 if cc and e.get("da"):
                     _DA_MANUAL[(cc, str(e["year"]), e["reprt"], e["fs"])] = float(e["da"])
         except Exception as ex:  # noqa
@@ -850,6 +855,18 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
             if k.get("da"):
                 rejects.append((k.get("da_src"), k["da"], f"AI 원문 대조로 정정({jv[0]:.0f})"))
             k["da"], k["da_src"] = jv[0], "da_ai_verify:원문"
+        # 2026-12-30 사용자 승인('그렇게 해'): 주석을 넓은 제목으로 다시 읽은 현금흐름 조정 표(da_cfx). ① 저장값이 조정 표보다 작고 직접 규칙도 같은 값 ② 저장값이 크면 '성격별' 표와 조정 표가 서로 일치할 때만
+        try:
+            cx = con.execute("SELECT v, nat, how FROM da_cfx WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=? AND v > 0 AND nat > 0",
+                             (corp_code, bsns_year, reprt_code, fs_div)).fetchone()
+        except Exception:  # noqa
+            cx = None
+        if cx and abs(cx[1] - cx[0]) <= cx[0] * 0.03 and not (ta and cx[0] > ta * 0.25):
+            _d0 = k.get("da")
+            if _d0 is None or _d0 < cx[0] * 0.97 or (_d0 > cx[0] * 1.03 and cx[2] == "성격별"):
+                if _d0:
+                    rejects.append((k.get("da_src"), _d0, f"현금흐름 조정 표로 정정({cx[0]:.0f})"))
+                k["da"], k["da_src"] = cx[0], "da_direct:조정표(원문확인)"
         _mv = _da_manual(con).get((corp_code, str(bsns_year), reprt_code, fs_div))
         if _mv is not None:
             # 2026-12-23 사용자 승인('그렇게 해'): DART 원문을 사람이 직접 읽어 확인한 상각비(da_manual.json) — 자동 후보·상식 점검보다 우선

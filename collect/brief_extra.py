@@ -393,6 +393,23 @@ def rephoto(con, names=None, usd=12.0, minutes=110, unlisted=None, js=False):
     print(f"[재선별] 완료 {C} · 비용 ${cost:.3f}", flush=True)
 
 
+def photo_stat(con):
+    """사진 없는 회사를 이유별로 집계 — 읽기 전용"""
+    from collections import Counter
+    P = {r[0]: (r[1], r[2] or "") for r in con.execute("SELECT corp_code, json, note FROM brief_photo")}
+    for tag, sql in (("상장", "market IS NOT NULL AND market NOT LIKE '%비상장%' AND market!=''"), ("비상장", "market IS NULL OR market LIKE '%비상장%' OR market=''")):
+        C, S = Counter(), {}
+        for r in con.execute(f"SELECT c.corp_code, c.corp_name, c.hm_url, (SELECT MAX(revenue) FROM fin_kpi k WHERE k.corp_code=c.corp_code AND bsns_year>='2025') rv FROM company c WHERE {sql} ORDER BY rv DESC").fetchall():
+            j, n = P.get(r[0], (None, None))
+            w = "있음" if j else "홈페이지 주소 없음" if not (r[2] or "").strip() else "시도 안 함" if n is None else "수집 거부" if "수집 거부" in n else "접속 실패" if "접속 실패" in n else "인증서(http 전용)" if "CERT" in n or "SSL" in n else \
+                "ORB" if "_ORB" in n else "후보 없음(찾음 0)" if "찾음 0" in n else "후보 없음(표시 안 됨)" if "안 됨" in n else "선택 0" if "선택 0" in n else re.sub(r"[0-9]+", "N", n)[:24]
+            C[w] += 1; S.setdefault(w, []).append(r[1] + (f"({n[:70]})" if w in ("접속 실패", "후보 없음(표시 안 됨)") and len(S.get(w, [])) < 12 else ""))
+        print(f"[사진현황] {tag} {dict(C.most_common())}", flush=True)
+        for w, L in S.items():
+            if w != "있음":
+                print(f"[사진현황]   {tag}·{w} {len(L)}: {', '.join(L[:45])}", flush=True)
+
+
 def view(con, cc):
     """사이트용 {photos, host, seg, seg_src}"""
     out = {}

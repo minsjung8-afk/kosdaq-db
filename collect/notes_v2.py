@@ -15,7 +15,7 @@ from common import connect, log, now, zpack, ztext  # noqa: E402
 from business import _strip, fetch_document_xml, NOTE_KEYS  # noqa: E402
 
 # v2 수집 절: 기존 심사 절 + 상각비용 변동표 절
-NOTE_KEYS_V2 = tuple(NOTE_KEYS) + ("유형자산", "무형자산", "사용권자산", "투자부동산", "현금흐름", "비용의성격", "성격별")   # 비용의 성격별 분류(2026-10-26): 상각비 1순위 근거
+NOTE_KEYS_V2 = tuple(NOTE_KEYS) + ("유형자산", "무형자산", "사용권자산", "투자부동산", "현금흐름", "창출된현금", "비용의성격", "성격별")   # 창출된현금(2026-12-30 카카오: 표 제목이 「영업으로부터 창출된 현금」이라 저장되지 않아 상각비 과소) / 비용의 성격별 분류(2026-10-26): 상각비 1순위 근거
 UNIT = {"원": 1, "천원": 1_000, "백만원": 1_000_000, "십억원": 1_000_000_000, "억원": 100_000_000, "만원": 10_000}
 CELL_RE = re.compile(r"<T[DHEU]\b[^>]*>(.*?)</T[DHEU]>", re.S | re.I)
 TR_RE = re.compile(r"<TR[^>]*>(.*?)</TR>", re.S | re.I)

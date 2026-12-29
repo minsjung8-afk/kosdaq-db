@@ -720,7 +720,9 @@ def main():
             _fx = not con.execute("SELECT name FROM sqlite_master WHERE name='da_fix_done'").fetchone() or not con.execute("SELECT 1 FROM da_fix_done WHERE name='1224'").fetchone()
             notes_v2.fix_1224(con)
         notes_v2.backfill(con, limit=a.limit, codes=set(ccs) if a.codes else None,
-                          budget_sec=None if a.codes else (115 if _fx else 150) * 60)   # 2026-12-23: 매일 10:20 정기 실행 — 워크플로 240분 제한·다른 정기 작업과 겹치지 않게 150분
+                          budget_sec=None if a.codes else (100 if _fx else 135) * 60)   # 2026-12-23: 매일 10:20 정기 실행 — 워크플로 240분 제한·다른 정기 작업과 겹치지 않게 150분
+        if not a.codes:                       # 2026-12-30: 현금흐름 조정 표 재조사를 매일 이어서(끝나면 대상 0건으로 바로 지나감)
+            __import__("da_guard").cf_apply(con, limit=2500, sec=45 * 60)
     if a.job == "rawdump" and a.type == "정기반영":   # 2026-12-02 DB캐피탈 3분기 미반영 진단: 회사별 정기보고서 반영 큐 상태와 fin_raw 보유 기간
         for cc, sc in pairs:
             nm = con.execute("SELECT corp_name FROM company WHERE corp_code=?", (cc,)).fetchone()
@@ -900,6 +902,10 @@ def main():
         __import__("da_guard").hold_src(con, a.type.split(":")[1].split(",") if ":" in a.type else None)
     elif a.job == "rawdump" and a.type.split(":")[0] == "조정표대조":      # 2026-12-29 카카오: 현금흐름 조정 표를 못 알아봐 사용권 상각이 빠진 회사 범위 조사(읽기 전용)
         __import__("da_guard").cf_scan(con, a.type.split(":")[1].split(",") if ":" in a.type else None)
+    elif a.job == "rawdump" and a.type.startswith("조정반영"):      # 2026-12-30 사용자 '그렇게 해': 원문 확인 21칸+카카오 전 기간, 현금흐름 조정 표로 확실한 칸 반영 + 남은 보고서 이어서 재조사(DART 자체 한도 안)
+        _n = a.type[len("조정반영"):]
+        __import__("brief_extra").photo_stat(con)
+        __import__("da_guard").cf_apply(con, limit=int(_n) if _n.isdigit() else 2000)
     elif a.job == "rawdump" and a.type == "보류목록":        # 2026-12-27: 상각비 안전장치가 보류한 칸 전체 목록(읽기 전용)
         __import__("da_guard").hold_list(con)
     elif a.job == "rawdump" and a.type == "계정중복점검":     # 2026-12-26: 같은 이름 계정이 덮어써져 총차입금이 과소인 회사 집계(읽기 전용)

@@ -230,12 +230,13 @@ def cf_scan(con, names=None):
 CF_KEYS = ("현금흐름", "창출된현금", "영업활동", "현금의유출", "현금유출", "비용의성격", "성격별")
 
 
-def cf_fetch(con, K, seen_ok, e, limit=2200, sec=5400):
+def cf_fetch(con, K, seen_ok, e, limit=2200, sec=5400, wide=False):
     """본문 현금흐름표에 상각비가 없고(출처≠본문) 보관 주석에도 조정 표가 없는 최근 보고서의 원문을 넓은 제목으로 다시 읽어 조정 표 상각비를 da_cfx에 보관(KPI는 바꾸지 않음). 매출 큰 순"""
     import common, time
     from concurrent.futures import ThreadPoolExecutor, as_completed
     from notes_v2 import extract_notes_v2, direct_from_secs, ztext, _report_key
     from business import fetch_document_xml
+    common.SOFT_CAP = min(common.SOFT_CAP, 8500)            # 보강 작업 한도(rawdump는 기본 9,800이라 12-28에 넘긴 적 있음)
     con.execute("CREATE TABLE IF NOT EXISTS da_cfx (corp_code TEXT, bsns_year TEXT, reprt_code TEXT, fs_div TEXT, v REAL, title TEXT, nat REAL, how TEXT, rcept_no TEXT, at TEXT, PRIMARY KEY (corp_code, bsns_year, reprt_code, fs_div))")
     have = {r[0] for r in con.execute("SELECT DISTINCT rcept_no FROM da_cfx")}; dcf = {tuple(r) for r in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div FROM da_direct WHERE how LIKE '%현금흐름%'")}
     J = {}
@@ -243,6 +244,12 @@ def cf_fetch(con, K, seen_ok, e, limit=2200, sec=5400):
         if (src or "") == "본문" or (cc, y, rc, fs) in dcf or rn in have or not (rc in ("11011", "11014") and y in ("2025", "2026")):
             continue
         J[rn] = max(J.get(rn, (0,))[0], rev or 0), cc, y, rc
+    if wide:                                              # 고칠 값이 나온 회사는 2023년 이후 모든 기간을 먼저(분기·연간이 서로 다른 기준이 되지 않게) → 나머지 최근 보고서 → 그 회사들 외 과거
+        fx = {r[0] for r in con.execute("""SELECT DISTINCT x.corp_code FROM da_cfx x JOIN fin_kpi k USING(corp_code, bsns_year, reprt_code, fs_div) WHERE x.v>0 AND x.nat>0 AND abs(x.nat-x.v)<=x.v*0.03
+              AND (k.da_src LIKE '%조정표%' OR k.da IS NULL OR k.da < x.v*0.97 OR (k.da > x.v*1.03 AND x.how='성격별'))""")}
+        for cc, y, rc, rn, rev in con.execute("SELECT corp_code, bsns_year, reprt_code, rcept_no, MAX(revenue) FROM fin_kpi WHERE bsns_year>='2023' AND op_income IS NOT NULL AND rcept_no IS NOT NULL AND rcept_no NOT LIKE '%:%' GROUP BY rcept_no").fetchall():
+            if cc in fx and rn not in have:
+                J[rn] = ((rev or 0) + 1e18, cc, y, rc)
     L = sorted(((v[0], rn, *v[1:]) for rn, v in J.items()), reverse=True); t0 = time.time()
     print(f"[조정표] 원문 재조사 대상 {len(L)}건(2025 3Q·2025 연간·2026 3Q, 매출순) — 이번 최대 {limit}건", flush=True)
 
@@ -271,9 +278,43 @@ def cf_fetch(con, K, seen_ok, e, limit=2200, sec=5400):
                     D.append((abs((da or 0) - v), k, da, v, t, nv, how))
             if n % 200 == 0:
                 con.commit(); print(f"[조정표] {n}/{len(L)} · {C} · DART {common.CALLS}콜", flush=True)
-    con.commit(); print(f"[조정표] 원문 재조사 {n}건 끝 · {C}", flush=True)
+    con.commit(); print(f"[조정표] 원문 재조사 {n}건 끝 · {C} · 남은 대상 {max(0, len(L) - n)}", flush=True)
+    if wide:
+        return len(L) - n
     for d, k, da, v, t, nv, how in sorted(D, key=lambda b: -b[0])[:400]:
         i = K[k]; print(f"[재조사] {i[2]}|{k[1]}|{k[2]}|{k[3]}|{e(da)}|{i[1]}|표 {e(v)}|{t}|규칙 {e(nv)} {how}|매출 {e(i[3])}|{i[4]}", flush=True)
+
+
+def cf_apply(con, limit=2000, sec=5400):
+    """2026-12-30 사용자 승인: 조정 표 재조사(DART 자체 한도 안) + 확실한 칸 반영. 이미 읽은 보고서는 건너뛰므로 매일 이어서 진행"""
+    from financials import build_kpi, _da_manual
+    e = lambda v: "-" if v is None else f"{v / 1e8:,.1f}"
+    con.execute("CREATE TABLE IF NOT EXISTS da_cfx (corp_code TEXT, bsns_year TEXT, reprt_code TEXT, fs_div TEXT, v REAL, title TEXT, nat REAL, how TEXT, rcept_no TEXT, at TEXT, PRIMARY KEY (corp_code, bsns_year, reprt_code, fs_div))")
+    if limit:
+        cf_fetch(con, {}, set(), e, limit=limit, sec=sec, wide=True)
+    B = {(r[0], r[1], r[2], r[3]): (r[4], r[5]) for r in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div, da, da_src FROM fin_kpi")}
+    X = con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div, v, nat, how FROM da_cfx WHERE v>0 AND nat>0 AND abs(nat-v)<=v*0.03").fetchall(); keys = set()
+    for cc, y, rc, fs, v, nat, how in X:
+        d = B.get((cc, y, rc, fs), (0, ""))[0]
+        if (cc, y, rc, fs) in B and (d is None or d < v * 0.97 or (d > v * 1.03 and how == "성격별")):
+            keys.add((cc, y, rc))
+    M = _da_manual(con)
+    for k, v in M.items():
+        if k in B and (B[k][0] is None or abs(B[k][0] - v) > v * 0.005 or B[k][1] != "원문확인"):
+            keys.add(k[:3])
+        con.execute("DELETE FROM da_keep WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", k)      # 원문으로 확정된 칸은 묶음 보류 해제
+    con.execute("DELETE FROM da_keep WHERE corp_code IN (SELECT corp_code FROM company WHERE corp_name='흥국생명보험') AND bsns_year='2023' AND reprt_code='11012'")
+    for k in sorted(keys):
+        build_kpi(con, *k)
+    con.commit(); nm = {r[0]: r[1:] for r in con.execute("SELECT corp_code, corp_name, market FROM company")}; D = []
+    for r in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div, da, da_src, ebitda FROM fin_kpi"):
+        k = tuple(r[:4]); b = B.get(k)
+        if k[:3] in keys and b and (b[0] is None) != (r[4] is None) or (k[:3] in keys and b and b[0] is not None and r[4] is not None and abs(b[0] - r[4]) > 1e6):
+            D.append((abs((r[4] or 0) - (b[0] or 0)), k, b, r[4], r[5], r[6]))
+    print(f"[조정반영] 재계산 {len(keys)}건 · 상각비 바뀐 칸 {len(D)} · 회사 {len({d[1][0] for d in D})}", flush=True)
+    for d, k, b, v, src, eb in sorted(D, key=lambda x: -x[0]):
+        print(f"[조정반영] {nm[k[0]][0]}|{k[1]}|{k[2]}|{k[3]}|{e(b[0])}|{b[1]}|{e(v)}|{src}|EBITDA {e(eb)}|{nm[k[0]][1]}", flush=True)
+    check(con)
 
 
 def accept_listed(con, path="da_accept_1227.json"):
