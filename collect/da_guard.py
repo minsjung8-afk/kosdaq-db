@@ -163,6 +163,119 @@ def hold_src(con, more=None):
         print(f"[대조] 상각 행 {n}줄", flush=True)
 
 
+def cf_any(secs, fs):
+    """제목과 상관없이 '당기순이익 → 영업현금' 조정 표를 내용으로 알아봄(법인세비용·이자비용 등 조정 행이 2개 이상 있는 표) → 상각비 합(원)"""
+    import re
+    from notes_v2 import _da_from_cf, _fix_unit
+    for s in secs:
+        if s.get("fs") != fs:
+            continue
+        for b in s.get("blocks", []):
+            tb = b.get("tbl")
+            if not tb or not tb.get("rows"):
+                continue
+            nm = [" ".join(str(c) for c in r[:2] if c).replace(" ", "") for r in tb["rows"] if r]
+            if not any("감가상각비" in x for x in nm):
+                continue
+            k = sum(any(w in x for x in nm) for w in ("법인세비용", "이자비용", "이자수익", "퇴직급여", "대손상각비", "외화환산", "당기순이익", "매출채권", "재고자산"))
+            if k >= 4 and (any("이자비용" in x for x in nm) or any("법인세" in x for x in nm)) and any(re.search(r"이자수익|외화환산이익|당기순이익|순이익", x) for x in nm):
+                v = _da_from_cf(_fix_unit(tb))
+                if v:
+                    return v, s.get("t", "")[:30]
+    return None, None
+
+
+def cf_scan(con, names=None):
+    """저장 상각비 vs 같은 보고서의 현금흐름 조정 표 — 읽기 전용. names가 있으면 그 회사 원문의 주석 제목·표 인식 상태도 출력"""
+    from notes_v2 import extract_notes_v2, direct_from_secs, _report_key, ztext
+    from business import fetch_document_xml
+    e = lambda v: "-" if v is None else f"{v / 1e8:,.1f}"
+    for x in names or []:
+        nm, y, rc, fs = x.split("/")
+        r = con.execute("SELECT k.corp_code, k.rcept_no, k.da, k.da_src FROM fin_kpi k JOIN company c USING(corp_code) WHERE c.corp_name=? AND bsns_year=? AND reprt_code=? AND fs_div=?", (nm, y, rc, fs)).fetchone()
+        if not r:
+            continue
+        secs = extract_notes_v2(fetch_document_xml(str(r[1]).split(":")[0])) or []
+        print(f"[조정표] {x} 저장 {e(r[2])}({r[3]}) da_direct {con.execute('SELECT da, how FROM da_direct WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?', (r[0], y, rc, fs)).fetchone()} · 규칙 {direct_from_secs(secs, fs, rc != '11011')} · 내용인식 {cf_any(secs, fs)}", flush=True)
+        print("[조정표]   제목", [(s_.get("fs"), s_["t"][:22], len(s_["blocks"])) for s_ in secs][:60], flush=True)
+    K = {(r[0], r[1], r[2], r[3]): r[4:] for r in con.execute("SELECT k.corp_code, bsns_year, reprt_code, fs_div, da, da_src, c.corp_name, k.revenue, c.market FROM fin_kpi k JOIN company c USING(corp_code)")}
+    srcs = ["SELECT corp_code, rcept_no, report_nm, notes_j FROM notes_latest WHERE notes_j IS NOT NULL", "SELECT corp_code, rcept_no, report_nm, secs_j FROM notes_annual WHERE secs_j IS NOT NULL"]
+    seen, B, n, nocf, same = set(), [], 0, 0, 0
+    for sql in srcs:
+        for cc, rn, rnm, blob in con.execute(sql).fetchall():
+            y, rc = _report_key(rnm)
+            if not (y and rc):
+                continue
+            try:
+                secs = json.loads(ztext(blob) or "[]")
+            except Exception:  # noqa
+                continue
+            for fs in ("CFS", "OFS"):
+                k = (cc, y, rc, fs)
+                if k in seen or k not in K:
+                    continue
+                seen.add(k); n += 1; v, t = cf_any(secs, fs)
+                if not v:
+                    nocf += 1; continue
+                da = K[k][0]
+                if da and abs(da - v) <= max(v * 0.03, 2e6):
+                    same += 1; continue
+                B.append((abs((da or 0) - v), k, da, v, t, direct_from_secs(secs, fs, rc != "11011")))
+    print(f"[조정표] 보관 주석 {n}행 · 조정 표 없음 {nocf} · 저장값과 일치(3%) {same} · 다름 {len(B)} (빈칸 {sum(b[2] is None for b in B)} · 저장<표 {sum(bool(b[2]) and b[2] < b[3] for b in B)} · 저장>표 {sum(bool(b[2]) and b[2] > b[3] for b in B)})", flush=True)
+    cf_fetch(con, K, seen_ok={k for k in seen if k in K} - {b[1] for b in B}, e=e)
+    for d, k, da, v, t, dd in sorted(B, key=lambda b: -b[0])[:260]:
+        i = K[k]; print(f"[조정표] {i[2]}|{k[1]}|{k[2]}|{k[3]}|{e(da)}|{i[1]}|표 {e(v)}|{t}|직접 {e(dd[0])} {dd[1]}|매출 {e(i[3])}|{i[4]}", flush=True)
+
+
+CF_KEYS = ("현금흐름", "창출된현금", "영업활동", "현금의유출", "현금유출", "비용의성격", "성격별")
+
+
+def cf_fetch(con, K, seen_ok, e, limit=2200, sec=5400):
+    """본문 현금흐름표에 상각비가 없고(출처≠본문) 보관 주석에도 조정 표가 없는 최근 보고서의 원문을 넓은 제목으로 다시 읽어 조정 표 상각비를 da_cfx에 보관(KPI는 바꾸지 않음). 매출 큰 순"""
+    import common, time
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from notes_v2 import extract_notes_v2, direct_from_secs, ztext, _report_key
+    from business import fetch_document_xml
+    con.execute("CREATE TABLE IF NOT EXISTS da_cfx (corp_code TEXT, bsns_year TEXT, reprt_code TEXT, fs_div TEXT, v REAL, title TEXT, nat REAL, how TEXT, rcept_no TEXT, at TEXT, PRIMARY KEY (corp_code, bsns_year, reprt_code, fs_div))")
+    have = {r[0] for r in con.execute("SELECT DISTINCT rcept_no FROM da_cfx")}; dcf = {tuple(r) for r in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div FROM da_direct WHERE how LIKE '%현금흐름%'")}
+    J = {}
+    for cc, y, rc, fs, rn, src, rev in con.execute("SELECT corp_code, bsns_year, reprt_code, fs_div, rcept_no, da_src, revenue FROM fin_kpi WHERE bsns_year>='2025' AND op_income IS NOT NULL AND rcept_no IS NOT NULL AND rcept_no NOT LIKE '%:%'"):
+        if (src or "") == "본문" or (cc, y, rc, fs) in dcf or rn in have or not (rc in ("11011", "11014") and y in ("2025", "2026")):
+            continue
+        J[rn] = max(J.get(rn, (0,))[0], rev or 0), cc, y, rc
+    L = sorted(((v[0], rn, *v[1:]) for rn, v in J.items()), reverse=True); t0 = time.time()
+    print(f"[조정표] 원문 재조사 대상 {len(L)}건(2025 3Q·2025 연간·2026 3Q, 매출순) — 이번 최대 {limit}건", flush=True)
+
+    def one(j):
+        if common.QUOTA_HIT or time.time() - t0 > sec:
+            return j, None
+        try:
+            secs = extract_notes_v2(fetch_document_xml(j[1]), keys=CF_KEYS) or []
+            return j, {fs: (*cf_any(secs, fs), *direct_from_secs(secs, fs, j[4] != "11011")) for fs in ("CFS", "OFS")}
+        except Exception:  # noqa
+            return j, None
+    n = 0; D = []; C = {}
+    with ThreadPoolExecutor(6) as ex:
+        for f in as_completed([ex.submit(one, j) for j in L[:limit]]):
+            j, r = f.result()
+            if not r:
+                continue
+            n += 1
+            for fs, (v, t, nv, how) in r.items():
+                k = (j[2], j[3], j[4], fs)
+                con.execute("INSERT OR REPLACE INTO da_cfx VALUES (?,?,?,?,?,?,?,?,?,datetime('now'))", (*k, v, t, nv, how, j[1]))
+                if k not in K or not v:
+                    continue
+                da = K[k][0]; w = "빈칸" if not da else "일치" if abs(da - v) <= max(v * 0.03, 2e6) else "저장<표" if da < v else "저장>표"; C[w] = C.get(w, 0) + 1
+                if w != "일치":
+                    D.append((abs((da or 0) - v), k, da, v, t, nv, how))
+            if n % 200 == 0:
+                con.commit(); print(f"[조정표] {n}/{len(L)} · {C} · DART {common.CALLS}콜", flush=True)
+    con.commit(); print(f"[조정표] 원문 재조사 {n}건 끝 · {C}", flush=True)
+    for d, k, da, v, t, nv, how in sorted(D, key=lambda b: -b[0])[:400]:
+        i = K[k]; print(f"[재조사] {i[2]}|{k[1]}|{k[2]}|{k[3]}|{e(da)}|{i[1]}|표 {e(v)}|{t}|규칙 {e(nv)} {how}|매출 {e(i[3])}|{i[4]}", flush=True)
+
+
 def accept_listed(con, path="da_accept_1227.json"):
     """사용자가 목록을 보고 승인한 칸만 새 기준으로(2026-12-27 '130칸 승인·나머지 보류'). 이름·기간·기준·새 값(0.1억)이 목록과 모두 같아야 승인.
     나머지 보류 칸은 da_keep에 묶어 계속 직전 값을 보여줌(회사 수 상한 아래로 내려가도 자동으로 풀리지 않음)"""

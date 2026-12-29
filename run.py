@@ -898,6 +898,8 @@ def main():
         __import__("homepage_img").dump(con, a.type.split(":", 1)[1].split(","))
     elif a.job == "rawdump" and a.type.split(":")[0] == "보류원문":        # 2026-12-29 사용자 '대조해': 보류 칸의 원문 상각 행을 로그로(읽기 전용)
         __import__("da_guard").hold_src(con, a.type.split(":")[1].split(",") if ":" in a.type else None)
+    elif a.job == "rawdump" and a.type.split(":")[0] == "조정표대조":      # 2026-12-29 카카오: 현금흐름 조정 표를 못 알아봐 사용권 상각이 빠진 회사 범위 조사(읽기 전용)
+        __import__("da_guard").cf_scan(con, a.type.split(":")[1].split(",") if ":" in a.type else None)
     elif a.job == "rawdump" and a.type == "보류목록":        # 2026-12-27: 상각비 안전장치가 보류한 칸 전체 목록(읽기 전용)
         __import__("da_guard").hold_list(con)
     elif a.job == "rawdump" and a.type == "계정중복점검":     # 2026-12-26: 같은 이름 계정이 덮어써져 총차입금이 과소인 회사 집계(읽기 전용)
