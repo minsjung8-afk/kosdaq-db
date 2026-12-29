@@ -182,10 +182,13 @@ def _crawl(url, pages=8, imgs=24, words=None, secs=80):
             if len(out) >= imgs or time.time() - t0 > secs + 40:
                 break
             u = re.sub(r"^http://", "https://", c["src"])
+            n0 = len(bad)
             try:
                 w = tp.evaluate(JS_SHOWN, u)
             except Exception:  # noqa
                 w = 0
+            if w < 200 and any("ORB" in b for b in bad[n0:]):    # 해외 서버(수집기)에만 사진 대신 안내 화면을 주는 곳 — 국내 Chrome에서는 보임(2026-12-29 해성디에스·유진테크·티앤엘 확인). 혹시 안 보여도 사이트가 그 사진을 숨김
+                w = 200; alt += 1
             if w < 200 and _shown(u):                          # 시험 화면에서만 안 보이고 실제로는 보이는 주소가 있어(해성디에스) 종전 방식으로 한 번 더 확인
                 w = 200; alt += 1
             if w >= 200:

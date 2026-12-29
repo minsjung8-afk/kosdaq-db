@@ -369,7 +369,7 @@ def rephoto(con, names=None, usd=12.0, minutes=110, unlisted=None, js=False):
         con.execute("UPDATE brief_photo SET json=NULL, note='v6b 눈 검사 제외' WHERE corp_code IN (SELECT corp_code FROM company WHERE corp_name=?)", (nm,))
     if js:                                                 # 2026-12-28 '아직 사진 없는 회사도 많네': 사진이 없는 회사만 화면을 그려서 다시(v6). 로봇 거부는 그대로 비움. 후보가 아예 없던 곳 → 접속 실패 → 후보는 있었던 곳 순(각각 중요도 순)
         T = _target(con, 10 ** 6) if not unlisted else _target_unlisted(con, unlisted == "등급"); g = lambda t: old.get(t["corp_code"], (None, ""))
-        T = [t for t in T if t["hm_url"] and (not names or t["corp_name"] in names) and not g(t)[0] and (names or not (g(t)[1].startswith("v6b") or (g(t)[1].startswith("v6") and not re.search(r"찾음 0|안 됨 [1-9]", g(t)[1])))) and "수집 거부" not in g(t)[1]]
+        T = [t for t in T if t["hm_url"] and (not names or t["corp_name"] in names) and not g(t)[0] and (names or not (g(t)[1].startswith("v6c") or (g(t)[1].startswith("v6b") and "_ORB" not in g(t)[1]) or (re.match(r"v6 ", g(t)[1]) and not re.search(r"찾음 0|안 됨 [1-9]", g(t)[1])))) and "수집 거부" not in g(t)[1]]
         if not names:
             hd = T[:300]; T = hd + sorted(T[300:], key=lambda t: 0 if "후보 없음" in g(t)[1] or re.search(r"확인 탈락 [1-4]", g(t)[1]) else 1 if "접속 실패" in g(t)[1] else 2)
     print(f"[재선별] 대상 {len(T)}사", flush=True); cost, C = 0.0, {}
@@ -388,7 +388,7 @@ def rephoto(con, names=None, usd=12.0, minutes=110, unlisted=None, js=False):
             cost += u; o = json.loads(old[t["corp_code"]][0])["photos"] if old.get(t["corp_code"]) and old[t["corp_code"]][0] else []
             k = ("있음" if o else "없음") + "→" + ("있음" if v else "없음"); C[k] = C.get(k, 0) + 1
             if not note.startswith("오류"):
-                con.execute("INSERT OR REPLACE INTO brief_photo VALUES (?,?,?,datetime('now'))", (t["corp_code"], json.dumps(v, ensure_ascii=False) if v else None, ("v6b " if js else "v5 ") + note)); con.commit()
+                con.execute("INSERT OR REPLACE INTO brief_photo VALUES (?,?,?,datetime('now'))", (t["corp_code"], json.dumps(v, ensure_ascii=False) if v else None, ("v6c " if js else "v5 ") + note)); con.commit()
             print(f"[재선별] {t['corp_name']} | {note} | 전: {', '.join(p['cap'] for p in o) or '-'} | 후: " + (" / ".join(f"{p['cap']}〔{p['see']}|글자:{p.get('read', '')}{'|전:' + p['was'] if p.get('was') else ''}〕 <{p['src']}>" for p in v["photos"]) if v else "-"), flush=True)
     print(f"[재선별] 완료 {C} · 비용 ${cost:.3f}", flush=True)
 
