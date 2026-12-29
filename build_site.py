@@ -1756,6 +1756,7 @@ def build():
         meta["upd_latest"] = _updates(con, index)
     except Exception as e:  # noqa
         print("[site] 업데이트 소식 생성 실패:", e)
+    (SITE / "data" / "imgs.json").write_text(json.dumps(sorted(__import__("brief_extra").IMGS)), encoding="utf-8")      # /api/img가 중계해도 되는 http 사진 주소
     (SITE / "data" / "companies.json").write_text(json.dumps({"meta": meta, "items": index}, ensure_ascii=False), encoding="utf-8")
     try:   # 데이터 품질 점검 결과(site/data/dq.json) + 점검 페이지(dq.html)
         sys.path.insert(0, str(Path(__file__).resolve().parent / "collect"))

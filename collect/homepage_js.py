@@ -191,6 +191,8 @@ def _crawl(url, pages=8, imgs=24, words=None, secs=80):
                 w = 200; alt += 1
             if w < 200 and _shown(u):                          # 시험 화면에서만 안 보이고 실제로는 보이는 주소가 있어(해성디에스) 종전 방식으로 한 번 더 확인
                 w = 200; alt += 1
+            if w < 200 and c["src"].startswith("http://") and any(re.search(r"CERT|SSL|CONNECTION|TIMED_OUT|ABORTED", b) for b in bad[n0:]):
+                out.append(c); alt += 1; continue               # https가 없는 홈페이지 — http 주소 그대로 두고 사이트의 /api/img가 중계(2026-12-30)
             if w >= 200:
                 c["src"] = u; out.append(c)
             else:
