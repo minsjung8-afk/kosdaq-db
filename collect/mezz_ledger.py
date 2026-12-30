@@ -719,21 +719,26 @@ def refit(con):
     """발행실적표·주석으로 복원한 잔액(보고서명에 ※) 중, 예전 코드가 기준일~접수일 사이 공시를 이미 뺐을 수 있는 회사만 보고서를 다시 읽어 분기말 기준으로 맞춤(회사당 2~3콜).
     그대로 두면 같은 전환·취득을 원장이 한 번 더 빼게 된다."""
     import mezz
-    todo = [r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_outstanding WHERE COALESCE(remndr_amt,-1)=0 AND (name LIKE '%발행실적표 ''%일부%' OR name LIKE '%발행실적표 ''%상환전%')")]   # '일부상환'을 0으로 저장한 회사는 고친 파서로 보고서를 다시 읽어 남은 금액을 채움
+    todo = [r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_outstanding WHERE COALESCE(remndr_amt,-1)=0 AND base_dd IS NULL AND (name LIKE '%발행실적표 ''%일부%' OR name LIKE '%발행실적표 ''%상환전%')")]   # '일부상환'을 0으로 저장한 회사는 고친 파서로 보고서를 다시 읽어 남은 금액을 채움
     for cc, rn, nm in con.execute("SELECT corp_code, rcept_no, MAX(report_nm) FROM mezz_outstanding WHERE report_nm LIKE '%※%' AND base_dd IS NULL GROUP BY corp_code").fetchall():
         end = report_end(nm)
         if end and con.execute("SELECT 1 FROM mezz_ledger WHERE corp_code=? AND ok=1 AND eff_dt>? AND rcept_no<=? LIMIT 1", (cc, end, rn)).fetchone():
             todo.append(cc)
     todo = list(dict.fromkeys(todo))
+    done = 0
     for cc in todo:
         try:
-            mezz.fetch_outstanding(con, cc)
+            con.execute("DELETE FROM mezz_checked WHERE corp_code=?", (cc,))   # 같은 보고서를 이미 읽었다는 표시가 남아 있으면 fetch_outstanding이 건너뜀
+            if mezz.fetch_outstanding(con, cc) >= 0:
+                done += 1
         except Exception as e:  # noqa
+            con.rollback()                                 # 못 읽었으면 표시를 되돌리고 다음 실행에서 다시
             log(con, cc, "mezz_ledger", "fail", f"재파싱 {e}")
             if "한도" in str(e):
                 break
     if todo:
-        print(f"[mezz-ledger] 복원 잔액 {len(todo)}사 보고서 다시 읽음(분기말 기준)", flush=True)
+        print(f"[mezz-ledger] 복원 잔액 보고서 다시 읽기: 대상 {len(todo)}사 중 {done}사 완료(분기말 기준)", flush=True)
+    return len(todo), done
 
 
 def daily(con, limit=150):

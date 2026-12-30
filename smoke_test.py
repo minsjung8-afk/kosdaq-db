@@ -272,6 +272,19 @@ from pathlib import Path as _Pa  # noqa
 _ml.SEED = _Pa(_tf.mkdtemp()) / "seed.jsonl"; _x1 = {**{c: None for c in _ml.COLS}, "corp_code": "90000001", "rcept_no": "20261030000099", "seq": 0, "ok": 1, "void": 0, "corr": 0, "ver": _ml.LEDGER_VER}
 _ml.SEED.write_text(_js.dumps([_x1[c] for c in _ml.COLS], ensure_ascii=False) + "\n", encoding="utf-8")
 assert _ml.seed(con) == 1 and _ml.have(con, "20261030000099") and _ml.seed(con) == 0                                                          # 읽어 둔 공시 재사용
+# 배포한 날 못 읽은 보고서: 이미 읽었다는 표시가 있어도 다시 읽고, 못 읽으면 표시를 되돌려 다음 실행에서 이어 함
+import mezz as _mz2  # noqa
+con.execute("INSERT INTO company (corp_code, stock_code, corp_name, market, acc_mt) VALUES ('90000002','999902','재독시험','KOSPI','12')")
+con.execute("INSERT INTO mezz_outstanding (corp_code, rcept_no, report_nm, kind, name, isu_dd, face_amt, remndr_amt) VALUES ('90000002','20261116000001','분기보고서 (2026.09)','EB','제1회 교환사채 (발행실적표 ''일부상환'')','2025-01-10',6e11,0)")
+con.execute("INSERT OR REPLACE INTO mezz_checked VALUES ('90000002','20261116000001',?,'x')", (f"분기보고서 (2026.09)#v{_mz2.PARSER_VER}",)); con.commit()
+_sv = (_mz2.latest_periodic_report, _mz2.fetch_document_xml, _mz2.extract_outstanding)
+_mz2.latest_periodic_report = _lim
+assert _ml.refit(con) == (1, 0) and con.execute("SELECT COUNT(*) FROM mezz_checked WHERE corp_code='90000002'").fetchone()[0] == 1
+_mz2.latest_periodic_report = lambda cc: ("20261116000001", "분기보고서 (2026.09)"); _mz2.fetch_document_xml = lambda rn: ""
+_mz2.extract_outstanding = lambda xml, names=None: [{"kind": "EB", "name": "제1회 교환사채 (발행실적표 '일부상환')", "isu_dd": "2025-01-10", "exprd_dd": None, "face_amt": 6e11, "cv_rt": None, "cv_prc": None, "remndr_amt": None, "remndr_stock": None, "period": None}]
+assert _ml.refit(con) == (1, 1) and tuple(con.execute("SELECT remndr_amt, base_dd FROM mezz_outstanding WHERE corp_code='90000002'").fetchone()) == (None, "2026-09-30")
+assert _ml.refit(con) == (0, 0)                                                                                                              # 한 번 읽은 회사는 다시 부르지 않음
+_mz2.latest_periodic_report, _mz2.fetch_document_xml, _mz2.extract_outstanding = _sv
 print("[OK] 메자닌 원장: 공시 7종 읽기, 잔액 계산 13사례, 이어서 채우기")
 
 common.DB_PATH.unlink()
