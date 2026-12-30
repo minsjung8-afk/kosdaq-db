@@ -313,8 +313,8 @@ def main():
             import unlisted2
             unlisted2.run(days=a.limit or 456)
         elif a.type in ("상환원장", "상환원장1년"):         # 2026-12-30 메자닌 잔액 미리보기: 공시 원문까지 읽어 전후 비교표만 만들고 DB·사이트는 그대로(이 job은 DB를 올리지 않고 배포도 안 함) → outputs 아티팩트의 unlisted_candidates.xlsx
-            import common as _cm
-            if not os.environ.get("DART_SOFT_CAP"):
+            import os as _o, common as _cm
+            if not _o.environ.get("DART_SOFT_CAP"):
                 _cm.SOFT_CAP = 9800                        # 수시 점검(rawdump·verify)과 같은 상한. 이 실행에만 적용, 기본 8,500은 그대로(공식 10,000)
             import mezz_ledger
             mezz_ledger.backfill(con, bgn="1y" if a.type.endswith("1년") else None, limit=a.limit)
