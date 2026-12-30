@@ -34,7 +34,7 @@ jobs:
     permissions: { contents: read, actions: write }   # chain 자동 이어하기(gh workflow run)
     steps:
       - uses: actions/checkout@v4
-      - name: verify backups to keep (read only)
+      - name: delete 19 named old backups
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -42,25 +42,25 @@ jobs:
           R2_EP: https://${{ secrets.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: |
-          df -h . | tail -1
-          echo "== 목록(바이트) =="
-          aws s3api list-objects-v2 --bucket "$R2_BUCKET" --endpoint-url "$R2_EP" --query 'Contents[].[Key,Size,ETag,LastModified]' --output text | grep -v '^subst/' | sed 's/^/OBJ /'
-          aws s3api list-objects-v2 --bucket "$R2_BUCKET" --endpoint-url "$R2_EP" --query 'Contents[].[Key,Size]' --output text | awk '{t+=$2;n++} /^subst\//{s+=$2;m++} END{printf "TOTAL %d개 %.0f바이트 / subst %d개 %.0f바이트\n",n,t,m,s}'
-          echo "== 끝나지 않은 업로드 조각 =="
-          aws s3api list-multipart-uploads --bucket "$R2_BUCKET" --endpoint-url "$R2_EP" --query 'Uploads[].[Key,Initiated]' --output text || true
-          BAD=0
-          for k in kosdaq.db.gz backup/kosdaq-20261230.db.gz backup/kosdaq-20261229.db.gz backup/kosdaq-20261228.db.gz weekly/kosdaq-20261228.db.gz weekly/kosdaq-20261221.db.gz; do
-            rm -f t.db*; echo "== $k"
-            aws s3 cp "s3://$R2_BUCKET/$k" t.db.gz --endpoint-url "$R2_EP" --only-show-errors || { echo "RESULT $k 내려받기 실패"; BAD=1; continue; }
-            gunzip t.db.gz || { echo "RESULT $k 압축 풀기 실패"; BAD=1; continue; }
-            python3 dbcheck.py check t.db || { echo "RESULT $k 무결성 실패"; BAD=1; continue; }
-            python3 - "$k" <<'PY' || BAD=1
-          import sqlite3, sys, os
-          c = sqlite3.connect("t.db"); q = lambda s: c.execute(s).fetchone()[0]
-          n = q("select count(*) from company"); pd = lambda: next((q(f"select max({r[1]}) from price_daily") for r in c.execute("pragma table_info(price_daily)").fetchall() if r[1] in ("dt", "bas_dd", "date", "d", "trade_dt")), "-"); has = q("select count(*) from sqlite_master where name='mezz_ledger'")
-          print("RESULT", sys.argv[1], "정상" if n >= 6000 else "회사 수 이상", "DB %.2fGB" % (os.path.getsize("t.db") / 1e9), "회사", n, "주가일", pd(),
-                "재무", q("select count(*) from fin_kpi"), "메자닌", q("select count(*) from mezz_outstanding"), "원장", q("select count(*) from mezz_ledger") if has else "없음")
-          sys.exit(0 if n >= 6000 else 1)
-          PY
+          ls3() { aws s3api list-objects-v2 --bucket "$R2_BUCKET" --endpoint-url "$R2_EP" --query 'Contents[].[Key,Size,ETag]' --output text; }
+          ls3 > before.txt; sed 's/^/BEFORE /' before.txt | grep -v ' subst/'
+          # 남길 파일: 검사 때와 크기·ETag가 같아야 함(최신본과 오늘 것은 그 뒤 작업이 덮었을 수 있어 크기만)
+          ok() { awk -F'\t' -v k="$1" -v z="$2" -v e="$3" '$1==k && (e=="" ? $2>1300000000 : ($2==z && $3=="\"" e "\"")) {f=1} END{exit !f}' before.txt || { echo "::error::남길 파일이 검사 때와 다름: $1 — 아무것도 지우지 않음"; exit 1; }; }
+          ok kosdaq.db.gz
+          ok backup/kosdaq-20261230.db.gz
+          ok backup/kosdaq-20261229.db.gz 1378167353 83e95d0e0c0163c956f854ea28560576-165
+          ok backup/kosdaq-20261228.db.gz 1377237700 820c3dc19bd29ab719dd466af760640b-165
+          ok weekly/kosdaq-20261228.db.gz 1373549778 0868700a7033f33b040c810bcfe17661-164
+          ok weekly/kosdaq-20261221.db.gz 1338384577 b4bcfb37f0bbf8dc92ad8470826ba23c-160
+          echo "남길 6개 확인됨"
+          for k in \
+            backup/kosdaq-20261216.db.gz backup/kosdaq-20261217.db.gz backup/kosdaq-20261218.db.gz backup/kosdaq-20261219.db.gz \
+            backup/kosdaq-20261220.db.gz backup/kosdaq-20261221.db.gz backup/kosdaq-20261222.db.gz backup/kosdaq-20261223.db.gz \
+            backup/kosdaq-20261224.db.gz backup/kosdaq-20261225.db.gz backup/kosdaq-20261226.db.gz backup/kosdaq-20261227.db.gz \
+            weekly/kosdaq-20261102.db.gz weekly/kosdaq-20261109.db.gz weekly/kosdaq-20261116.db.gz weekly/kosdaq-20261123.db.gz \
+            weekly/kosdaq-20261130.db.gz weekly/kosdaq-20261207.db.gz weekly/kosdaq-20261214.db.gz; do
+            aws s3api delete-object --bucket "$R2_BUCKET" --key "$k" --endpoint-url "$R2_EP" && echo "DELETED $k"
           done
-          echo "FINAL $([ $BAD = 0 ] && echo 모두정상 || echo 이상있음)"; exit $BAD
+          ls3 > after.txt; sed 's/^/AFTER /' after.txt | grep -v ' subst/'
+          awk -F'\t' '{t+=$2;n++} /^subst\//{m++} END{printf "TOTAL %d개 %.0f바이트 (subst %d개)\n",n,t,m}' after.txt
+          echo "사라진 파일 수: $(comm -23 <(cut -f1 before.txt | sort) <(cut -f1 after.txt | sort) | wc -l)"
