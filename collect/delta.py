@@ -163,6 +163,7 @@ def run(days=None, bgn=None, end=None):
                         n_led += 1 if _ml.store(con, cc, r["rcept_no"], r["report_nm"]) else 0
                     except Exception as e:  # noqa
                         log(con, cc, "mezz_ledger", "fail", f"{r['rcept_no']} {e}")
+                        _ml.miss(con, cc, r["rcept_no"], r["report_nm"])
             elif kind:
                 if con.execute("SELECT 1 FROM mezz_event WHERE rcept_no=?", (r["rcept_no"],)).fetchone():
                     continue

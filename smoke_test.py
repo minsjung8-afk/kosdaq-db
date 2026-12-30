@@ -229,6 +229,14 @@ assert _s6["cur_amt"] == 1e10 and _s6["cur_chk"] and "20261201000009" in _s6["cu
 def _lim(*a, **k):
     raise RuntimeError("DART 자체 일일 한도 8,500콜 도달 — 한도")
 _ml.dart_get = _lim; assert _ml.list_window(con, "2026-10-01", "2026-12-30") == []                                                            # 한도에 걸려도 비교는 계속
+# 분기말 → 이후 변동 → 현재: 성격별 합이 맞아야 하고, 분기말 뒤 발행분은 보고서 표에 있어도 분기말 잔액에 넣지 않음(이연제약 4·5회)
+_ro = lambda n, isu, rem: {"kind": "CB", "name": f"제{n}회 전환사채", "isu_dd": isu, "exprd_dd": "2030-01-10", "face_amt": rem, "remndr_amt": rem, "report_nm": "분기보고서 (2026.09)", "rcept_no": "20261113000001"}
+_, _t = _ml.apply([_ro(1, "2024-01-10", 100 * _E8), _ro(4, "2026-10-16", 30 * _E8)], [], [_L("20261015000001", "취득", "취득", 20 * _E8), _L("20261101000001", "행사", "전환", 5 * _E8), _L("20261110000001", "매도결정", "매도", 8 * _E8)], "2026-12-30")
+assert (_t["end"], _t["q"], _t["acq"], _t["conv"], _t["sold"], _t["iss"], _t["etc"], _t["cur"]) == ("2026-09-30", 100 * _E8, -20 * _E8, -5 * _E8, 8 * _E8, 30 * _E8, 0, 113 * _E8), _t
+con.execute("DELETE FROM fetch_log WHERE job IN ('delta','mezz_ledger_scan')"); _ml._SCAN.clear()
+assert _ml.scan_info(con, "2026-12-30") == {"asof": None, "lag": None}
+con.execute("INSERT INTO fetch_log (corp_code, job, status, msg, at) VALUES ('-','delta','ok','2026-12-24','2026-12-24 08:31:07')"); con.execute("INSERT INTO fetch_log (corp_code, job, status, msg, at) VALUES ('-','delta','fail','x','2026-12-30 08:31:07')"); _ml._SCAN.clear()
+assert _ml.scan_info(con, "2026-12-30") == {"asof": "2026-12-24 08:31", "lag": 6}                                                             # 사이트를 만든 날이 아니라 공시 목록을 끝까지 받은 날
 import json as _js, tempfile as _tf  # noqa
 from pathlib import Path as _Pa  # noqa
 _ml.SEED = _Pa(_tf.mkdtemp()) / "seed.jsonl"; _x1 = {**{c: None for c in _ml.COLS}, "corp_code": "90000001", "rcept_no": "20261030000099", "seq": 0, "ok": 1, "void": 0, "corr": 0, "ver": _ml.LEDGER_VER}

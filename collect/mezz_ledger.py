@@ -329,6 +329,16 @@ def ensure(con):
     con.execute("CREATE INDEX IF NOT EXISTS idx_mezz_ledger_corp ON mezz_ledger(corp_code, rcept_dt)")
 
 
+def miss(con, corp_code, rcept_no, report_nm):
+    """원문을 못 받은 공시(한도·통신 오류) → ok=0 행으로 남겨 그 회사 잔액을 '확인 필요'로 보이게 하고 야간에 다시 읽음"""
+    if have(con, rcept_no):
+        return
+    d = f"{rcept_no[:4]}-{rcept_no[4:6]}-{rcept_no[6:8]}"; r = {k: None for k in COLS}
+    r.update(corp_code=corp_code, rcept_no=rcept_no, seq=0, rcept_dt=d, eff_dt=d, doc=classify(report_nm), bond=bond_of(report_nm), round=_round(report_nm), corr=0, void=0, ok=0, ver=LEDGER_VER,
+             report_nm=(report_nm or "").strip(), fetched_at=now())
+    con.execute(f"INSERT OR REPLACE INTO mezz_ledger ({','.join(COLS)}) VALUES ({','.join('?' * len(COLS))})", tuple(r[k] for k in COLS))
+
+
 def have(con, rcept_no):
     r = con.execute("SELECT MAX(ok), MAX(ver) FROM mezz_ledger WHERE rcept_no=?", (rcept_no,)).fetchone()
     return bool(r and r[0] == 1 and (r[1] or 0) >= LEDGER_VER)
@@ -408,7 +418,7 @@ def reconcile(row, evs, today):
     """row: {kind, round, isu_dd, exprd_dd, face, rem(보고서 잔액), base_dd(잔액 기준일)} → {cur, dt, tag, src, chk, note, plan}
     cur: 오늘 기준 잔액(모르면 None) · tag: 바뀐 이유 · src: 근거 접수번호 · chk: 사람이 확인해야 하는 이유(없으면 None) · note: 참고 · plan: 예정된 취득·매도"""
     base, bd, face = row.get("rem"), row.get("base_dd") or "", row.get("face") or 0
-    out = {"cur": base, "dt": bd or None, "tag": None, "src": [], "chk": None, "note": None, "plan": []}
+    out = {"cur": base, "dt": bd or None, "tag": None, "src": [], "chk": None, "note": None, "plan": [], "flow": {}}
     mine = match(row, evs)
     bad = [e for e in mine if not e.get("ok") and (e.get("rcept_dt") or "") > bd]
     bad += [e for e in evs if not e.get("ok") and not e.get("round") and not e.get("isu_dd") and e.get("bond") in (row.get("kind"), None) and (e.get("rcept_dt") or "") > bd]   # 못 읽어 회차를 모르는 공시 → 같은 종류 사채 모두 확인 필요
@@ -433,6 +443,9 @@ def reconcile(row, evs, today):
     snap = [e for e in done if e.get("remaining") is not None]
     flows = [e for e in done if e["act"] != "잔액"]
     sign = lambda e: (1 if e["act"] == "매도" else -1) * (e.get("amount") or 0)
+    for e in flows:                                        # 기준일 뒤 변동을 성격별로: 취득·상환(현금 유출) / 전환·교환(자본 증가 또는 보유주식 인도) / 재매각(현금 유입)
+        k = "sold" if e["act"] == "매도" else "conv" if e["act"] in ("전환", "교환", "행사") else "acq"
+        out["flow"][k] = out["flow"].get(k, 0) + sign(e)
     cur, t, src = base, bd, []
     if snap:                                               # 잔액을 직접 적은 가장 최근 공시로 맞춤 → 앞선 공시를 빼지 않으므로 이중 차감이 없음
         s = snap[-1]
@@ -549,6 +562,8 @@ def list_window(con, bgn, end, types=("I", "B")):
                 page += 1
             w_end = w_bgn - timedelta(days=1)
     print(f"[mezz-ledger] 목록 {bgn}~{end} {pages}콜 → 대상 {len(out)}건", flush=True)
+    if not stop and end >= date.today().isoformat() and {"I", "B"} <= set(types):
+        log(con, "-", "mezz_ledger_scan", "ok", end)       # 오늘까지의 목록을 끝까지 받음 → 화면의 '공시 반영 기준'
     return out
 
 
@@ -556,6 +571,8 @@ def collect(con, items, budget=None):
     n = bad = 0
     for i, (cc, rn, nm) in enumerate(items, 1):
         if budget and i > budget:
+            for c2, r2, n2 in items[i - 1:]:
+                miss(con, c2, r2, n2)
             print(f"[mezz-ledger] 상한 {budget}건 — 남은 {len(items) - budget}건은 다음 실행", flush=True); break
         try:
             k = store(con, cc, rn, nm)
@@ -565,6 +582,8 @@ def collect(con, items, budget=None):
         except Exception as e:  # noqa
             log(con, cc, "mezz_ledger", "fail", f"{rn} {e}")
             if "한도" in str(e):
+                for c2, r2, n2 in items[i - 1:]:           # 남은 공시도 '못 읽음'으로 표시
+                    miss(con, c2, r2, n2)
                 print(f"[mezz-ledger] DART 한도 — {i}/{len(items)}에서 중단(다음 실행에 이어서)", flush=True); break
         if i % 50 == 0:
             con.commit(); print(f"[mezz-ledger] {i}/{len(items)}", flush=True)
@@ -658,7 +677,7 @@ def daily(con, limit=150):
     items = {x[1]: x for x in list_window(con, (date.today() - timedelta(days=7)).isoformat(), date.today().isoformat())}
     for x in targets(con):
         items.setdefault(x[1], x)
-    for r in con.execute("SELECT corp_code, rcept_no, report_nm FROM mezz_ledger WHERE ok=0 AND rcept_dt >= ?", ((date.today() - timedelta(days=14)).isoformat(),)):
+    for r in con.execute("SELECT corp_code, rcept_no, report_nm FROM mezz_ledger WHERE ok=0 AND rcept_dt >= ?", ((date.today() - timedelta(days=120)).isoformat(),)):
         items.setdefault(r[1], tuple(r))
     return collect(con, sorted(items.values(), key=lambda x: x[1], reverse=True), budget=limit) if items else 0
 
@@ -755,7 +774,7 @@ def apply(rows, issues, evs, today=None, base_nm=None, withdrawn=()):
     else:
         kept = rows
     iss = {(i["kind"], str(i.get("tm") or "").strip()): i for i in sorted(issues or [], key=lambda x: x["rcept_no"])}
-    tot = {"base": 0.0, "cur": 0.0, "chk": 0.0, "n_chk": 0, "asof": today}
+    tot = {"base": 0.0, "cur": 0.0, "chk": 0.0, "n_chk": 0, "today": today, "end": end, "q": 0.0, "acq": 0.0, "conv": 0.0, "sold": 0.0, "iss": 0.0, "etc": 0.0}
     used = set()
     for o in kept:
         if o.get("kind") == "종류주식" or o.get("issuer"):
@@ -773,6 +792,14 @@ def apply(rows, issues, evs, today=None, base_nm=None, withdrawn=()):
         o.update(cur_amt=r["cur"], cur_dt=r["dt"], cur_tag=r["tag"], cur_src=r["src"], cur_chk=r["chk"], cur_note=r["note"], cur_plan=r["plan"], cur_ref=r.get("ref"), base_dd=bd or None)
         tot["base"] += o.get("remndr_amt") or 0
         tot["cur"] += r["cur"] or 0
+        # 분기말 잔액 → 이후 변동 → 현재 잔액. 분기말 뒤에 발행된 사채는 보고서 표에 이미 적혀 있어도 분기말 잔액이 아니라 신규 발행으로 센다(재무제표와 같은 날짜로 맞춤)
+        late = bool(end and (o.get("isu_dd") or "") > end)
+        o["q_amt"] = 0 if o.get("fresh") or late else (o.get("remndr_amt") or 0)
+        tot["q"] += o["q_amt"]; tot["iss"] += (o.get("remndr_amt") or 0) - o["q_amt"]
+        fsum = 0.0
+        for k, v in r["flow"].items():
+            tot[k] += v; fsum += v
+        tot["etc"] += (r["cur"] or 0) - (o.get("remndr_amt") or 0) - fsum
         if r["chk"] and (r["cur"] is None or r["cur"] >= SMALL):
             tot["chk"] += r["cur"] or 0; tot["n_chk"] += 1
     # 보고서 표에도 최근 발행결정에도 없는데 취득 공시에 잔액이 남아 있는 사채(엘앤에프 2023년 해외 EB) → 공시 기준 행으로 추가
@@ -790,7 +817,8 @@ def apply(rows, issues, evs, today=None, base_nm=None, withdrawn=()):
                      "name": (f"제{e['round']}회 " if e.get("round") else "") + {"CB": "전환사채", "BW": "신주인수권부사채", "EB": "교환사채"}[b] + " (보고서 표에 없음 — 취득 공시 기준)",
                      "isu_dd": e.get("isu_dd"), "exprd_dd": e.get("mtd"), "face_amt": e.get("face"), "cv_rt": None, "cv_prc": None, "remndr_amt": None, "remndr_stock": None, "period": None,
                      "cur_amt": e["remaining"], "cur_dt": e["eff_dt"], "cur_tag": "일부 취득", "cur_src": [e["rcept_no"]], "cur_chk": None, "cur_note": "정기보고서 미상환 표에 없는 사채", "cur_plan": [], "base_dd": None})
-        tot["cur"] += e["remaining"]
+        kept[-1]["q_amt"] = e["remaining"] + (e.get("amount") or 0)      # 분기말에도 있었으나 보고서 표에 빠진 사채
+        tot["cur"] += e["remaining"]; tot["q"] += kept[-1]["q_amt"]; tot["acq"] -= e.get("amount") or 0; tot["q_add"] = tot.get("q_add", 0) + kept[-1]["q_amt"]
     return kept, tot
 
 
@@ -825,9 +853,26 @@ def view(led, rest=()):
     return sorted(keep, key=lambda r: (r.get("rcept_dt") or "", r["rcept_no"], r.get("eff_dt") or ""), reverse=True)
 
 
+_SCAN = {}
+
+
+def scan_info(con, today=None):
+    """수시공시를 실제로 어디까지 받았는지: {asof: 'YYYY-MM-DD HH:MM', lag: 밀린 날수}. 사이트를 만든 날이 아니라 DART 목록을 끝까지 받은 마지막 시각(delta·야간 원장 점검의 성공 기록)."""
+    today = today or date.today().isoformat()
+    key = (id(con), today)
+    if key not in _SCAN:
+        try:
+            at = con.execute("SELECT MAX(at) FROM fetch_log WHERE job IN ('delta','mezz_ledger_scan') AND status='ok' AND corp_code='-'").fetchone()[0]
+        except Exception:  # noqa
+            at = None
+        lag = (date.fromisoformat(today) - date.fromisoformat(at[:10])).days if at else None
+        _SCAN[key] = {"asof": at[:16] if at else None, "lag": lag}
+    return _SCAN[key]
+
+
 def attach(con, cc, d):
     """회사 JSON(d)에 오늘 기준 잔액을 붙임: mezz_out 행에 cur_amt(현재 잔액)·cur_dt(기준·상환일)·cur_tag(이유)·cur_src(근거 접수번호)·cur_chk(확인 필요 이유)·cur_plan(예정),
-    d["mezz_now"] = {base 보고서 합계, cur 오늘 합계, chk 확인 필요 금액, n_chk, asof}. mezz_events는 원장 행으로 바꿈.
+    d["mezz_now"] = {end 분기말, q 분기말 잔액, acq·conv·sold·iss·etc 이후 변동(취득상환·전환·재매각·신규발행·기타), cur 현재 잔액, chk 확인 필요 금액, asof 공시 수집 시각, lag 밀린 날수, base 보고서 합계}. mezz_events는 원장 행으로 바꿈.
     기존 remndr_amt(보고서 잔액)는 그대로 둔다 — 사전협의 웹앱 등 이 JSON을 읽는 다른 도구가 쓰는 필드."""
     led, old, iss = events_of(con, cc), d.get("mezz_events") or [], d.get("mezz_issue") or []
     wd = set()
@@ -837,6 +882,7 @@ def attach(con, cc, d):
             wd |= {(k, t) for k in ("CB", "BW", "EB") if b in (k, None) and not any(i["kind"] == k and str(i.get("tm") or "").strip() == t and i["rcept_no"] > e["rcept_no"] and i.get("face_amt") for i in iss)}
     if d.get("mezz_out") or led:
         d["mezz_out"], d["mezz_now"] = apply(d.get("mezz_out") or [], iss, led + legacy(old, led) + unread(con, cc, led, old), withdrawn=wd)
+        d["mezz_now"].update(scan_info(con))
     if iss:
         d["mezz_issue"] = sorted(iss, key=lambda i: i.get("rcept_no") or "", reverse=True)   # 화면·요약자료가 회차로 첫 행을 집으므로 가장 늦은 정정이 앞에 오게(시선AI 8회 만기가 옛 공시 값으로 보이던 문제)
     seen = {x["rcept_no"] for x in led}
