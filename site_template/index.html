@@ -259,7 +259,7 @@ a{color:var(--navy2)}
   section>*:not(h3),section>.twrap{margin-left:10px;margin-right:10px}
   .kv{grid-template-columns:max-content 1fr;gap:4px 12px}
   .biz{grid-template-columns:1fr;margin:0 10px}
-  table.lbl td:first-child,table.lbl td:nth-child(odd){width:78px;white-space:normal}
+  table.lbl td:first-child,table.lbl td:nth-child(odd){width:78px;white-space:normal}table.lbl{table-layout:fixed;width:100%}table.lbl td{overflow-wrap:anywhere}table.lbl tr.phr td>div:first-child{grid-template-columns:repeat(2,minmax(0,1fr))!important;max-width:none!important}   /* 2026-12-30 모바일: 사진 줄의 최대 폭(820px) 때문에 표가 화면보다 넓어져 글자가 잘리고 항목 칸이 한 글자 폭으로 눌림 */
   .prod{grid-template-columns:minmax(0,1fr) 60px max-content}
   table.kv8{table-layout:auto}table.kv8 tr{display:grid;grid-template-columns:38% 62%}table.kv8 td{width:auto!important}
   .ltv{grid-template-columns:96px minmax(0,1fr) 56px}
