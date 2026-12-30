@@ -909,6 +909,10 @@ def main():
         _n = a.type[len("조정반영"):]
         __import__("brief_extra").photo_stat(con)
         __import__("da_guard").cf_apply(con, limit=int(_n) if _n.isdigit() else 2000)
+    elif a.job == "rawdump" and a.type in ("분기누락", "분기누락점검"):   # 2026-12-30 포스코인터내셔널 3Q 미반영: DART 목록과 대조해 빠진 정기보고서를 찾아 반영
+        import common as _cm
+        _cm.SOFT_CAP = 9800
+        __import__("periodic_new").gaps(con, fix=a.type == "분기누락")
     elif a.job == "rawdump" and a.type == "보류목록":        # 2026-12-27: 상각비 안전장치가 보류한 칸 전체 목록(읽기 전용)
         __import__("da_guard").hold_list(con)
     elif a.job == "rawdump" and a.type == "계정중복점검":     # 2026-12-26: 같은 이름 계정이 덮어써져 총차입금이 과소인 회사 집계(읽기 전용)
