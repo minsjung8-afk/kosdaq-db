@@ -39,6 +39,21 @@ def _tables(con):
     con.execute("CREATE TABLE IF NOT EXISTS brief_seg (corp_code TEXT PRIMARY KEY, bsns_year TEXT, rcept_no TEXT, json TEXT, note TEXT, at TEXT)")
 
 
+_LT = {"에이": "a", "비": "b", "씨": "c", "디": "d", "이": "e", "에프": "f", "지": "g", "에이치": "h", "아이": "i", "제이": "j", "케이": "k", "엘": "l", "엠": "m", "엔": "n", "오": "o", "피": "p", "큐": "q", "알": "r", "에스": "s", "티": "t", "유": "u", "브이": "v", "더블유": "w", "엑스": "x", "와이": "y", "제트": "z"}
+NOURL = "(COALESCE(c.hm_url,'') NOT LIKE '%_.__%' OR c.hm_url LIKE '%,%' OR c.hm_url LIKE '%.-%')"      # 홈페이지 칸이 비었거나 '-' 같은 값
+
+
+def _latin(n):
+    """회사명 앞의 한글로 적은 알파벳 두 글자 이상을 영문으로: 에이치디현대 → hd현대"""
+    ks = sorted(_LT, key=len, reverse=True); i, o = 0, ""
+    while True:
+        k = next((k for k in ks if n.startswith(k, i)), None)
+        if not k:
+            break
+        o += _LT[k]; i += len(k)
+    return o + n[i:] if len(o) >= 2 else n
+
+
 def find_home(con, usd=5.0, top=150):
     """홈페이지 주소가 없는 회사(2026-12-30 사용자 '사진 없는 회사 아직 많네' — 1,626곳): AI가 확실히 아는 공식 주소만 받고, 매출 상위·등급 보유는 웹검색으로 한 번 더. company.hm_url은 바꾸지 않고 home_found에 따로 보관.
     여기서는 후보일 뿐 — 접속한 화면에 회사 이름·사업자번호가 있어야 쓴다(_photo_one의 chk)"""
@@ -46,7 +61,7 @@ def find_home(con, usd=5.0, top=150):
     con.execute("CREATE TABLE IF NOT EXISTS home_found (corp_code TEXT PRIMARY KEY, url TEXT, how TEXT, at TEXT)")
     done = {r[0]: r[1] for r in con.execute("SELECT corp_code, how FROM home_found")}
     L = [dict(r) for r in con.execute("""SELECT c.corp_code, c.corp_name, c.adres, c.ceo_nm, c.sector_krx, EXISTS(SELECT 1 FROM credit_rating r WHERE r.corp_code=c.corp_code) rt,
-         (SELECT MAX(revenue) FROM fin_kpi k WHERE k.corp_code=c.corp_code AND bsns_year>='2024') rev FROM company c WHERE COALESCE(TRIM(c.hm_url),'')='' AND c.delisted_dt IS NULL""")]
+         (SELECT MAX(revenue) FROM fin_kpi k WHERE k.corp_code=c.corp_code AND bsns_year>='2024') rev FROM company c WHERE """ + NOURL + """ AND c.delisted_dt IS NULL""")]
     L = [x for x in L if not re.search(r"스팩|기업인수목적|유동화|제\d+차|피에프브이|PFV|위탁관리|부동산투자회사", x["corp_name"]) and not FIN.search(x["corp_name"] + (x["sector_krx"] or ""))]
     L.sort(key=lambda x: (-x["rt"], -(x["rev"] or 0))); cl = anthropic.Anthropic(); cost = 0.0; n = 0
     line = lambda i, x: f"[{i}] {x['corp_name']} · 대표 {x['ceo_nm'] or '-'} · {(x['adres'] or '-')[:34]} · {x['sector_krx'] or '-'}"
@@ -163,7 +178,8 @@ def _photo_one(cl, model, nm, ind, url, prod=("", set(), 0), js=False, chk=None)
         return None, f"수집 거부({d.get('why') or 'robots'})", 0, 0
     if chk:                                                # 찾아낸 주소(chk=(회사명, 사업자번호)): 그 화면에 회사 이름이나 사업자번호가 있어야 그 회사 홈페이지로 인정
         tx = re.sub(r"[\s\-·.,()]", "", d.get("text") or "").lower(); n0 = re.sub(r"\(주\)|㈜|주식회사|유한회사|유한책임회사|\(.*?\)|[\s\-·.,&]", "", chk[0]).lower(); bz = re.sub(r"\D", "", chk[1] or "")
-        if not ((len(bz) == 10 and bz in tx) or (len(n0) >= 3 and n0 in tx.replace("&", ""))):
+        nn = {n0, _latin(n0)}                               # '에스케이어드밴스드' = 'SK어드밴스드'
+        if not ((len(bz) == 10 and bz in tx) or any(len(x) >= 3 and x in tx.replace("&", "") for x in nn)):
             return None, "찾은 주소가 그 회사인지 확인 안 됨", 0, 0
     cand, seen = [], set()
     for c in d["imgs"]:
@@ -428,12 +444,20 @@ def rephoto(con, names=None, usd=12.0, minutes=110, unlisted=None, js=False):
     import time
     t0 = time.time(); _tables(con); cl = anthropic.Anthropic(); T = _target(con, 10 ** 6) if not unlisted else _target_unlisted(con, unlisted == "등급")
     old = {r[0]: (r[1], r[2] or "") for r in con.execute("SELECT corp_code, json, note FROM brief_photo")}
-    T = [t for t in T if t["hm_url"] and (t["corp_name"] in names if names else not old.get(t["corp_code"], ("", ""))[1].startswith(("v5", "v6", "v7")) and (t["stock_code"] in HM_FIX or not re.match(r"접속 실패|수집 거부", old.get(t["corp_code"], ("", ""))[1])))]
+    T = [t for t in T if t["hm_url"] and (t["corp_name"] in names if names else not old.get(t["corp_code"], ("", ""))[1].startswith(("v5", "v6", "v7", "v8")) and (t["stock_code"] in HM_FIX or not re.match(r"접속 실패|수집 거부", old.get(t["corp_code"], ("", ""))[1])))]
     for nm in ("오션인더블유", "포니링크"):                   # 2026-12-29 눈 검사: 글자 위주 화면·무엇인지 모호한 배경 → 비움
         con.execute("UPDATE brief_photo SET json=NULL, note='v6b 눈 검사 제외' WHERE corp_code IN (SELECT corp_code FROM company WHERE corp_name=?)", (nm,))
     if js:                                                 # 2026-12-28 '아직 사진 없는 회사도 많네': 사진이 없는 회사만 화면을 그려서 다시(v6). 로봇 거부는 그대로 비움. 후보가 아예 없던 곳 → 접속 실패 → 후보는 있었던 곳 순(각각 중요도 순)
         T = _target(con, 10 ** 6) if not unlisted else _target_unlisted(con, unlisted == "등급"); g = lambda t: old.get(t["corp_code"], (None, ""))
-        T = [t for t in T if t["hm_url"] and (not names or t["corp_name"] in names) and not g(t)[0] and (names or not (g(t)[1].startswith("v7") or (g(t)[1].startswith("v6") and not re.search(r"CERT|SSL|ERR_|접속 실패|찾음 [1-9]", g(t)[1]) and not ("선택 0" in g(t)[1] and not FIN.search(t["corp_name"] + (t["sector_krx"] or "")))))) and "수집 거부" not in g(t)[1] and (names or not FIN.search(t["corp_name"] + (t["sector_krx"] or "")))]      # 2026-12-30 사용자 '금융지주사는 빼'
+        try:                                               # 홈페이지 칸이 '-' 등인 회사(GS·한미약품·일진전기)는 찾아낸 주소로
+            HF = {r[0]: (r[1], (r[2], r[3])) for r in con.execute("SELECT c.corp_code, h.url, c.corp_name, c.bizr_no FROM home_found h JOIN company c USING(corp_code) WHERE h.url IS NOT NULL AND " + NOURL)}
+        except Exception:  # noqa
+            HF = {}
+        NU = {r[0] for r in con.execute("SELECT corp_code FROM company c WHERE " + NOURL)}
+        for t in T:
+            if t["corp_code"] in NU:
+                t["hm_url"], t["chk"] = HF.get(t["corp_code"], (None, None))
+        T = [t for t in T if t["hm_url"] and (not names or t["corp_name"] in names) and not g(t)[0] and (names or not (g(t)[1].startswith("v8") or (g(t)[1].startswith("v7") and not re.search(r"찾은 주소가|ERR_INVALID_", g(t)[1])) or (g(t)[1].startswith("v6") and not re.search(r"CERT|SSL|ERR_|접속 실패|찾음 [1-9]", g(t)[1]) and not ("선택 0" in g(t)[1] and not FIN.search(t["corp_name"] + (t["sector_krx"] or "")))))) and "수집 거부" not in g(t)[1] and (names or not FIN.search(t["corp_name"] + (t["sector_krx"] or "")))]      # 2026-12-30 사용자 '금융지주사는 빼'
         if not names:
             T = sorted(T, key=lambda t: 0 if t.get("chk") or "후보 없음" in g(t)[1] else 1 if "선택 0" in g(t)[1] else 2)      # 접속 실패는 느리고 성공률이 낮아 맨 뒤
     print(f"[재선별] 대상 {len(T)}사", flush=True); cost, C = 0.0, {}
@@ -452,7 +476,7 @@ def rephoto(con, names=None, usd=12.0, minutes=110, unlisted=None, js=False):
             cost += u; o = json.loads(old[t["corp_code"]][0])["photos"] if old.get(t["corp_code"]) and old[t["corp_code"]][0] else []
             k = ("있음" if o else "없음") + "→" + ("있음" if v else "없음"); C[k] = C.get(k, 0) + 1
             if not note.startswith("오류"):
-                con.execute("INSERT OR REPLACE INTO brief_photo VALUES (?,?,?,datetime('now'))", (t["corp_code"], json.dumps(v, ensure_ascii=False) if v else None, ("v7 " if js else "v5 ") + note)); con.commit()
+                con.execute("INSERT OR REPLACE INTO brief_photo VALUES (?,?,?,datetime('now'))", (t["corp_code"], json.dumps(v, ensure_ascii=False) if v else None, ("v8 " if js else "v5 ") + note)); con.commit()
             print(f"[재선별] {t['corp_name']} | {note} | 전: {', '.join(p['cap'] for p in o) or '-'} | 후: " + (" / ".join(f"{p['cap']}〔{p['see']}|글자:{p.get('read', '')}{'|전:' + p['was'] if p.get('was') else ''}〕 <{p['src']}>" for p in v["photos"]) if v else "-"), flush=True)
     print(f"[재선별] 완료 {C} · 비용 ${cost:.3f}", flush=True)
     return cost
@@ -482,7 +506,7 @@ def view(con, cc):
     """사이트용 {photos, host, seg, seg_src}"""
     out = {}
     try:
-        r = con.execute("SELECT json FROM brief_photo WHERE corp_code=? AND json IS NOT NULL AND (note LIKE 'v4%' OR note LIKE 'v5%' OR note LIKE 'v6%' OR note LIKE 'v7%')", (cc,)).fetchone()
+        r = con.execute("SELECT json FROM brief_photo WHERE corp_code=? AND json IS NOT NULL AND (note LIKE 'v4%' OR note LIKE 'v5%' OR note LIKE 'v6%' OR note LIKE 'v7%' OR note LIKE 'v8%')", (cc,)).fetchone()
         if r:
             out.update(json.loads(r[0]))
             # 비중은 제품 하나가 아니라 그 제품이 속한 사업의 것 → 사업 이름과 함께 표시(2026-12-28 AJ네트웍스 네 장이 모두 '매출 65%'(렌탈부문 전체)로 보이던 문제). 화면의 매출비중 막대에 없는 값이면 표시하지 않음
