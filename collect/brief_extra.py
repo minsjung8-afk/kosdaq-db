@@ -47,7 +47,7 @@ def find_home(con, usd=5.0, top=150):
     done = {r[0]: r[1] for r in con.execute("SELECT corp_code, how FROM home_found")}
     L = [dict(r) for r in con.execute("""SELECT c.corp_code, c.corp_name, c.adres, c.ceo_nm, c.sector_krx, EXISTS(SELECT 1 FROM credit_rating r WHERE r.corp_code=c.corp_code) rt,
          (SELECT MAX(revenue) FROM fin_kpi k WHERE k.corp_code=c.corp_code AND bsns_year>='2024') rev FROM company c WHERE COALESCE(TRIM(c.hm_url),'')='' AND c.delisted_dt IS NULL""")]
-    L = [x for x in L if not re.search(r"스팩|기업인수목적|유동화|제\d+차|피에프브이|PFV|위탁관리|부동산투자회사", x["corp_name"])]
+    L = [x for x in L if not re.search(r"스팩|기업인수목적|유동화|제\d+차|피에프브이|PFV|위탁관리|부동산투자회사", x["corp_name"]) and not FIN.search(x["corp_name"] + (x["sector_krx"] or ""))]
     L.sort(key=lambda x: (-x["rt"], -(x["rev"] or 0))); cl = anthropic.Anthropic(); cost = 0.0; n = 0
     line = lambda i, x: f"[{i}] {x['corp_name']} · 대표 {x['ceo_nm'] or '-'} · {(x['adres'] or '-')[:34]} · {x['sector_krx'] or '-'}"
     ok = lambda u: u if isinstance(u, str) and re.match(r"https?://[\w.\-]+\.[a-z]{2,}(/\S*)?$", u) and not re.search(r"naver|daum|tistory|saramin|jobkorea|catch\.co|dart\.fss|linkedin|facebook|instagram|youtube|wikipedia|namu\.wiki|wanted\.co", u) else None
@@ -433,7 +433,7 @@ def rephoto(con, names=None, usd=12.0, minutes=110, unlisted=None, js=False):
         con.execute("UPDATE brief_photo SET json=NULL, note='v6b 눈 검사 제외' WHERE corp_code IN (SELECT corp_code FROM company WHERE corp_name=?)", (nm,))
     if js:                                                 # 2026-12-28 '아직 사진 없는 회사도 많네': 사진이 없는 회사만 화면을 그려서 다시(v6). 로봇 거부는 그대로 비움. 후보가 아예 없던 곳 → 접속 실패 → 후보는 있었던 곳 순(각각 중요도 순)
         T = _target(con, 10 ** 6) if not unlisted else _target_unlisted(con, unlisted == "등급"); g = lambda t: old.get(t["corp_code"], (None, ""))
-        T = [t for t in T if t["hm_url"] and (not names or t["corp_name"] in names) and not g(t)[0] and (names or not (g(t)[1].startswith("v7") or (g(t)[1].startswith("v6") and not re.search(r"CERT|SSL|ERR_|접속 실패|찾음 [1-9]", g(t)[1]) and not ("선택 0" in g(t)[1] and not FIN.search(t["corp_name"] + (t["sector_krx"] or "")))))) and "수집 거부" not in g(t)[1]]
+        T = [t for t in T if t["hm_url"] and (not names or t["corp_name"] in names) and not g(t)[0] and (names or not (g(t)[1].startswith("v7") or (g(t)[1].startswith("v6") and not re.search(r"CERT|SSL|ERR_|접속 실패|찾음 [1-9]", g(t)[1]) and not ("선택 0" in g(t)[1] and not FIN.search(t["corp_name"] + (t["sector_krx"] or "")))))) and "수집 거부" not in g(t)[1] and (names or not FIN.search(t["corp_name"] + (t["sector_krx"] or "")))]      # 2026-12-30 사용자 '금융지주사는 빼'
         if not names:
             T = sorted(T, key=lambda t: 0 if t.get("chk") or "후보 없음" in g(t)[1] else 1 if "선택 0" in g(t)[1] else 2)      # 접속 실패는 느리고 성공률이 낮아 맨 뒤
     print(f"[재선별] 대상 {len(T)}사", flush=True); cost, C = 0.0, {}
