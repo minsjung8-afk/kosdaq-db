@@ -857,4 +857,6 @@ def compare(con, out_path=None):
             ws.column_dimensions[c].width = w
         ws.freeze_panes = "A2"; wb.save(out_path)
         print(f"[mezz-ledger] 비교표 저장 {out_path} ({len(rows)}행)", flush=True)
+        for r in rows:                                     # 내려받기가 막힌 환경에서도 로그로 전체를 볼 수 있게
+            print("[표]\t" + "\t".join("" if v is None else str(v).replace("\n", " ").replace("\t", " ") for v in r), flush=True)
     return rows
