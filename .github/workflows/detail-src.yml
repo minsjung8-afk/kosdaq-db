@@ -7,8 +7,8 @@ on:
 permissions: { contents: read }
 jobs:
   src:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -24,7 +24,7 @@ jobs:
   # 받은 원문에서 표와 본문만 남겨 detail-out 브랜치에 저장(강제 푸시 없음, DART 키 없음)
   out:
     needs: src
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions: { contents: write }
     steps:
