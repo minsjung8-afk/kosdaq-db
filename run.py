@@ -332,9 +332,10 @@ def main():
                 _o.environ.pop(k, None)
             mezz_ledger.ensure(con); mezz_ledger.seed(con)
             mezz_ledger.compare(con, out_path="unlisted_candidates.xlsx")
-            import build_site
-            build_site.build()
-            mezz_ledger.sample(build_site.SITE, a.codes or [])
+            if a.codes:
+                import build_site
+                build_site.build()
+                mezz_ledger.sample(build_site.SITE, a.codes)
         else:
             import unlisted
             unlisted.run(years=(a.years[0] if a.years else 3), max_pages=a.max_pages, ttype=a.type)

@@ -525,6 +525,12 @@ def reconcile(row, evs, today):
                 out["flow"] = {}
             elif s1["remaining"] < SMALL and cur < SMALL and base - sum(-sign(e) for e in flows) > base * 0.5:   # 잔액 0이라는데 되산 금액은 일부뿐(하이퍼코퍼레이션 16회: 98억 중 3억)
                 out["chk"] = out["chk"] or f"공시에는 취득 후 잔액 0인데 확인되는 감소는 {sum(-sign(e) for e in flows) / 1e8:,.1f}억뿐(보고서 잔액 {base / 1e8:,.1f}억)"
+    sells = [e for e in mine if e["act"] == "매도" and e.get("ok")]   # 회사가 되판다고 한 사채 = 지금 회사가 들고 있는 사채. 그 금액과 잔액을 더해 발행총액을 넘으면 보고서 잔액에 회사 보유분이 섞인 것(더코디 9회: 35억 전부 회사 보유, 매도는 철회)
+    if cur is not None and cur >= SMALL and face >= SMALL and sells and not out["chk"]:
+        hold = sum(p["amt"] or 0 for p in out["plan"] if p["act"] == "매도") or (0 if any(e["act"] == "매도" for e in past) else max((e.get("amount") or 0 for e in sells), default=0))
+        if hold and hold + cur > face * 1.001:
+            out["chk"] = f"회사가 되사서 보유 중인 {hold / 1e8:,.1f}억(매도 공시 기준)이 이 잔액에 들어 있을 수 있음"
+            out["ref"] = max((e["rcept_no"] for e in sells if e.get("amount")), default=None)
     if warr and (cur is None or cur >= SMALL):
         wa = sum(e.get("amount") or 0 for e in warr if e["act"] != "잔액")
         out["chk"] = out["chk"] or f"신주인수권 {wa / 1e8:,.1f}억 행사, 사채로 대신 납입했는지에 따라 잔액이 줄 수 있음"
@@ -713,7 +719,7 @@ def refit(con):
     """발행실적표·주석으로 복원한 잔액(보고서명에 ※) 중, 예전 코드가 기준일~접수일 사이 공시를 이미 뺐을 수 있는 회사만 보고서를 다시 읽어 분기말 기준으로 맞춤(회사당 2~3콜).
     그대로 두면 같은 전환·취득을 원장이 한 번 더 빼게 된다."""
     import mezz
-    todo = [r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_outstanding WHERE name LIKE '%발행실적표 ''%일부%' OR name LIKE '%발행실적표 ''%상환전%'")]   # '일부상환'을 0으로 저장한 회사는 고친 파서로 보고서를 다시 읽어 남은 금액을 채움
+    todo = [r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_outstanding WHERE COALESCE(remndr_amt,-1)=0 AND (name LIKE '%발행실적표 ''%일부%' OR name LIKE '%발행실적표 ''%상환전%')")]   # '일부상환'을 0으로 저장한 회사는 고친 파서로 보고서를 다시 읽어 남은 금액을 채움
     for cc, rn, nm in con.execute("SELECT corp_code, rcept_no, MAX(report_nm) FROM mezz_outstanding WHERE report_nm LIKE '%※%' AND base_dd IS NULL GROUP BY corp_code").fetchall():
         end = report_end(nm)
         if end and con.execute("SELECT 1 FROM mezz_ledger WHERE corp_code=? AND ok=1 AND eff_dt>? AND rcept_no<=? LIMIT 1", (cc, end, rn)).fetchone():
@@ -737,7 +743,9 @@ def daily(con, limit=150):
         items.setdefault(x[1], x)
     for r in con.execute("SELECT corp_code, rcept_no, report_nm FROM mezz_ledger WHERE ok=0 AND rcept_dt >= ?", ((date.today() - timedelta(days=120)).isoformat(),)):
         items.setdefault(r[1], tuple(r))
-    return collect(con, sorted(items.values(), key=lambda x: x[1], reverse=True), budget=limit) if items else 0
+    n = collect(con, sorted(items.values(), key=lambda x: x[1], reverse=True), budget=limit) if items else 0
+    refit(con)                                             # 배포한 날 한도 때문에 못 읽은 보고서가 있으면 이어서(다 끝나면 0콜)
+    return n
 
 
 # ---------- 화면용 ----------
@@ -922,7 +930,8 @@ def view(led, rest=()):
         else:
             keep.append(b)
     for e in rest:
-        keep.append({**e, "amount": e["amount"] if (e.get("amount") or 0) >= SMALL else None})   # 연도(2026)를 금액으로 읽은 옛 값은 표시하지 않음
+        adj = "조정" in (e.get("report_nm") or "")         # '신주인수권행사가액의조정'이 '행사'로 보이던 것
+        keep.append({**e, "kind": "리픽싱" if adj else e.get("kind"), "price": None if adj and (e.get("price") or 0) < 50 else e.get("price"), "amount": e["amount"] if (e.get("amount") or 0) >= SMALL else None})   # 연도(2026)를 금액으로 읽은 옛 값은 표시하지 않음
     for r in keep:                                         # 접수일 표기 통일(YYYYMMDD — 기존 화면 비교식이 이 형식)
         r["rcept_dt"] = re.sub(r"\D", "", str(r.get("rcept_dt") or r["rcept_no"]))[:8]
     return sorted(keep, key=lambda r: (r.get("rcept_dt") or "", r["rcept_no"], r.get("eff_dt") or ""), reverse=True)

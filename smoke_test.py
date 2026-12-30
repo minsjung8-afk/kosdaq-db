@@ -231,6 +231,8 @@ for _rc, _want in (("일부상환", None), ("상환전", 6000 * _E8), ("전액�
     mezz.issue_table_rows = lambda x, _r=_rc: [{**_t1, "rec": _r}]
     assert mezz.outstanding_from_issue_table("", [{"rcept_no": "1", "kind": "EB", "pymd": "2025-03-28", "face_amt": 6000 * _E8, "tm": "1", "bd_knd": "교환사채"}])[0]["remndr_amt"] == _want, _rc
 mezz.issue_table_rows = _ot
+_dk = _now(35 * _E8, [_L("20261029000551", "매도결정", "매도", 35 * _E8, None, "2026-11-10"), _L("20261110900774", "매도결정", "매도", void=1, corr=1, orig_dt="2026-10-29")], face=35 * _E8)
+assert _dk["cur"] == 35 * _E8 and "보유 중인 35.0억" in _dk["chk"], _dk                                                                        # 더코디 9회: 매도 철회 = 회사가 계속 보유
 import tempfile as _tf0  # noqa
 _ml.SEED = __import__("pathlib").Path(_tf0.mkdtemp()) / "none.jsonl"                                                                         # 저장소의 실제 재사용 파일이 시험에 섞이지 않게
 # 저장 → 채우기(이어하기) → 화면 JSON
