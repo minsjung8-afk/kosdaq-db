@@ -9,6 +9,7 @@ jobs:
   src:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions: { contents: write }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -18,24 +19,17 @@ jobs:
           DART_API_KEY: ${{ secrets.DART_API_KEY }}
           MAX_CALLS: "90"
         run: python tools/detail_src.py
+      # 받은 원문에서 표와 본문만 남겨 detail-out 브랜치에 저장(강제 푸시 없음). 산출물 내려받기가 자주 실패해 한 작업 안에서 이어 함
+      - run: python3 tools/detail_out.py src /tmp/out
+      - name: detail-out 브랜치에 저장
+        run: |
+          rm -rf /tmp/w; git clone -q --depth 1 --branch detail-out "https://x-access-token:${GH}@github.com/${GITHUB_REPOSITORY}.git" /tmp/w
+          cd /tmp/w; git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          mkdir -p dart; cp /tmp/out/*.xz dart/
+          git add dart; git diff --cached --quiet || git commit -q -m "상세자료용 공시 원문(표와 본문만, 압축)"
+          git push -q origin HEAD:refs/heads/detail-out
+        env:
+          GH: ${{ github.token }}
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: detail-src, path: src, retention-days: 5, if-no-files-found: ignore }
-  # 받은 원문에서 표와 본문만 남겨 detail-out 브랜치에 저장(강제 푸시 없음, DART 키 없음)
-  out:
-    needs: src
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions: { contents: write }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: detail-src, path: /tmp/src }
-      - run: python3 tools/detail_out.py /tmp/src /tmp/out
-      - name: detail-out 브랜치에 저장
-        run: |
-          git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git fetch --depth 1 origin detail-out; then git checkout -B detail-out FETCH_HEAD; else git checkout --orphan detail-out; git rm -rfq .; fi
-          mkdir -p dart; cp /tmp/out/*.xz dart/
-          git add dart; git diff --cached --quiet || git commit -q -m "상세자료용 공시 원문(표와 본문만, 압축)"
-          git push origin HEAD:refs/heads/detail-out
