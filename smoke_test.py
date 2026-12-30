@@ -221,6 +221,14 @@ _s6 = next(o for o in _dj["mezz_out"] if "6회" in o["name"]); _s8 = [o for o in
 assert _s6["remndr_amt"] == 1e10 and _s6["cur_amt"] == 0 and _s6["cur_dt"] == "2026-10-15" and _s6["cur_src"] == ["20261007000206"], _s6
 assert len(_s8) == 1 and "납입 예정" in _s8[0]["name"] and _s8[0]["cur_amt"] is None and _dj["mezz_now"]["cur"] == 0 and _dj["mezz_now"]["base"] == 1e10
 assert _ml.compare(con)[0][5] == 0
+_nr = _now(20 * _E8, [_L("20261014000001", "행사", None, ok=0, round=None)]); assert _nr["cur"] == 20 * _E8 and _nr["chk"]                    # 회차를 모르는 못 읽은 공시도 확인 필요
+con.execute("INSERT INTO disclosure_event (corp_code, rcept_no, rcept_dt, report_nm, flag) VALUES ('90000001','20261201000009','20261201','주요사항보고서(자기전환사채매도결정)','x')")
+con.execute("UPDATE mezz_ledger SET ok=0, amount=NULL, remaining=NULL WHERE rcept_no='20261007000206'")
+_dj = _ml._load(con, "90000001"); _ml.attach(con, "90000001", _dj); _s6 = next(o for o in _dj["mezz_out"] if "6회" in o["name"])
+assert _s6["cur_amt"] == 1e10 and _s6["cur_chk"] and "20261201000009" in _s6["cur_src"]                                                       # 목록에만 있고 못 읽은 공시 → 옛 잔액을 확정값으로 보이지 않음
+def _lim(*a, **k):
+    raise RuntimeError("DART 자체 일일 한도 8,500콜 도달 — 한도")
+_ml.dart_get = _lim; assert _ml.list_window(con, "2026-10-01", "2026-12-30") == []                                                            # 한도에 걸려도 비교는 계속
 print("[OK] 메자닌 원장: 공시 7종 읽기, 잔액 계산 13사례, 이어서 채우기")
 
 common.DB_PATH.unlink()

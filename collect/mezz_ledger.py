@@ -411,6 +411,7 @@ def reconcile(row, evs, today):
     out = {"cur": base, "dt": bd or None, "tag": None, "src": [], "chk": None, "note": None, "plan": []}
     mine = match(row, evs)
     bad = [e for e in mine if not e.get("ok") and (e.get("rcept_dt") or "") > bd]
+    bad += [e for e in evs if not e.get("ok") and not e.get("round") and not e.get("isu_dd") and e.get("bond") in (row.get("kind"), None) and (e.get("rcept_dt") or "") > bd]   # 못 읽어 회차를 모르는 공시 → 같은 종류 사채 모두 확인 필요
     act = active([e for e in mine if e.get("ok")])
     fx = [e for e in act if e.get("ccy") and (e.get("eff_dt") or "") > bd]
     act = [e for e in act if not e.get("ccy") and e.get("eff_dt")]
@@ -488,7 +489,7 @@ def reconcile(row, evs, today):
         pl = next((e.get("plan") for e in reversed(flows) if e["act"] == "취득" and e.get("plan")), None)
         if pl and "소각" not in pl and re.search(r"재매각|매도|보유", pl):
             out["note"] = out["note"] or "취득분 재매각 가능"
-    elif src:
+    elif snap and cur == snap[-1]["remaining"]:
         out["dt"] = t; out["tag"] = "잔액 공시"
     m = row.get("exprd_dd") or ""
     if m and m < today and (cur is None or cur >= SMALL):
@@ -524,14 +525,21 @@ def list_window(con, bgn, end, types=("I", "B")):
     """DART 목록(회사 미지정)에서 기간 내 원장 대상 공시 → [(corp_code, rcept_no, report_nm)]. 검색기간 3개월 제한 → 89일 창"""
     ensure(con)
     ccs = {r[0] for r in con.execute("SELECT corp_code FROM company")}
-    out, pages = [], 0
+    out, pages, stop = [], 0, False
     for ty in types:
+        if stop:
+            break
         w_end = date.fromisoformat(end)
-        while w_end >= date.fromisoformat(bgn):
+        while w_end >= date.fromisoformat(bgn) and not stop:
             w_bgn = max(date.fromisoformat(bgn), w_end - timedelta(days=88))
             page = 1
             while True:
-                js = dart_get("list", bgn_de=w_bgn.strftime("%Y%m%d"), end_de=w_end.strftime("%Y%m%d"), pblntf_ty=ty, page_no=page, page_count=100)
+                try:
+                    js = dart_get("list", bgn_de=w_bgn.strftime("%Y%m%d"), end_de=w_end.strftime("%Y%m%d"), pblntf_ty=ty, page_no=page, page_count=100)
+                except Exception as e:  # noqa
+                    if "한도" not in str(e):
+                        raise
+                    print(f"[mezz-ledger] DART 한도 — 목록을 다 못 받음({ty} {w_bgn}~{w_end} {page}쪽). 다음 실행에 이어서", flush=True); stop = True; break   # 2026-12-30 첫 미리보기가 여기서 통째로 멈춤 → 읽은 데까지로 비교는 계속
                 rows = js.get("list", []); pages += 1
                 for r in rows:
                     if r.get("corp_code") in ccs and classify(r.get("report_nm")) and not have(con, r["rcept_no"]):
@@ -662,6 +670,22 @@ def legacy(events, led):
     return out
 
 
+def unread(con, corp_code, led, old=()):
+    """목록에는 있는데(disclosure_event) 원문을 아직 못 읽은 취득·매도 공시 → ok=0 행. 화면이 옛 잔액을 확정값처럼 보이지 않게 '확인 필요'의 근거로만 쓴다."""
+    seen = {e["rcept_no"] for e in led} | {e["rcept_no"] for e in old}
+    out = []
+    try:
+        for r in con.execute("SELECT rcept_no, report_nm FROM disclosure_event WHERE corp_code=? AND report_nm LIKE '%사채%'", (corp_code,)):
+            if r[0] in seen or not classify(r[1]):
+                continue
+            d = f"{r[0][:4]}-{r[0][4:6]}-{r[0][6:8]}"; x = {k: None for k in COLS}
+            x.update(rcept_no=r[0], seq=0, rcept_dt=d, eff_dt=d, doc=classify(r[1]), bond=bond_of(r[1]), round=_round(r[1]), corr=0, void=0, ok=0, ver=LEDGER_VER, report_nm=r[1])
+            out.append(x)
+    except Exception:  # noqa
+        pass
+    return out
+
+
 def issue_rows(issues, base_end, void_keys=()):
     """발행결정 중 보고서 기준일 뒤 납입분. 같은 회차의 정정이 여럿이면 가장 늦은 공시만(시선AI 8회: 납입일이 두 번 밀렸는데 첫 공시로 '발행됨' 처리되던 문제).
     가장 늦은 공시에 금액·납입일이 없으면 철회로 본다(더코디 10·11회)."""
@@ -787,7 +811,7 @@ def attach(con, cc, d):
             b = bond_of(e.get("report_nm")); t = str(e["round"])
             wd |= {(k, t) for k in ("CB", "BW", "EB") if b in (k, None) and not any(i["kind"] == k and str(i.get("tm") or "").strip() == t and i["rcept_no"] > e["rcept_no"] and i.get("face_amt") for i in iss)}
     if d.get("mezz_out") or led:
-        d["mezz_out"], d["mezz_now"] = apply(d.get("mezz_out") or [], iss, led + legacy(old, led), withdrawn=wd)
+        d["mezz_out"], d["mezz_now"] = apply(d.get("mezz_out") or [], iss, led + legacy(old, led) + unread(con, cc, led, old), withdrawn=wd)
     if iss:
         d["mezz_issue"] = sorted(iss, key=lambda i: i.get("rcept_no") or "", reverse=True)   # 화면·요약자료가 회차로 첫 행을 집으므로 가장 늦은 정정이 앞에 오게(시선AI 8회 만기가 옛 공시 값으로 보이던 문제)
     seen = {x["rcept_no"] for x in led}
