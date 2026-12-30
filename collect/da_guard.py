@@ -280,6 +280,10 @@ def cf_fetch(con, K, seen_ok, e, limit=2200, sec=5400, wide=False):
                 con.commit(); print(f"[조정표] {n}/{len(L)} · {C} · DART {common.CALLS}콜", flush=True)
     con.commit(); print(f"[조정표] 원문 재조사 {n}건 끝 · {C} · 남은 대상 {max(0, len(L) - n)}", flush=True)
     if wide:
+        try:
+            __import__("health").kv_set(con, "cf_left", max(0, len(L) - n)); con.commit()
+        except Exception:  # noqa
+            pass
         return len(L) - n
     for d, k, da, v, t, nv, how in sorted(D, key=lambda b: -b[0])[:400]:
         i = K[k]; print(f"[재조사] {i[2]}|{k[1]}|{k[2]}|{k[3]}|{e(da)}|{i[1]}|표 {e(v)}|{t}|규칙 {e(nv)} {how}|매출 {e(i[3])}|{i[4]}", flush=True)

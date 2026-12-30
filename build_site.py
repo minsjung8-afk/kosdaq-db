@@ -450,6 +450,7 @@ def company_detail(con, c):
         "brief": __import__("brief_extra").view(con, cc),   # 요약자료용 사진 주소·부문별 매출(2026-12-27)
         "fn_ai": _safe(lambda: q(con, "SELECT fs, nm, label, reason, quote, rcept_no FROM fn_ai WHERE corp_code=? AND reason IS NOT NULL AND (model LIKE '%|v2' OR model LIKE '%|v3')", cc)),   # v2(숫자·방향 대조 통과)만 — v1 표본 20사 결과는 오류가 많아 표시하지 않음(fn_ai.VER와 맞출 것)   # 2026-11-19 사용자 승인 ②: 주석 인용이 있는 변동 사유(Haiku)
         "notes_raw": _notes_raw(con, cc),
+        "stale": _safe(lambda: __import__("health").stale_map(con).get(cc)),   # DART에 더 최신 정기보고서가 있는데 아직 반영 전(2026-12-30)
         "borrow_bd": _safe(lambda: _borrow_bd(con, cc)),
         "notes_struct": (lambda r: {"rcept_no": r[0]["rcept_no"], "report_nm": r[0]["report_nm"], **json.loads(r[0]["json"])} if r else None)(
             _safe_q(con, "SELECT rcept_no, report_nm, json FROM notes_struct WHERE corp_code=?", cc)),
@@ -1765,6 +1766,10 @@ def build():
         try:   # 2026-11-20 표본 검증 승인 큐(최근 30일) + 통계를 dq.json에 붙임
             import verify as _vf
             _dqo["verify"] = _vf.queue(con)
+            try:
+                _dqo["health"] = __import__("health").board(con)
+            except Exception as e:  # noqa
+                print("[site] 점검 현황판 생성 실패:", e)
             (SITE / "data" / "dq.json").write_text(json.dumps(_dqo, ensure_ascii=False), encoding="utf-8")
         except Exception as e:  # noqa
             print("[site] 검증 큐 생성 실패:", e)

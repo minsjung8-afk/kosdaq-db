@@ -240,6 +240,10 @@ def gaps(con, days=75, fix=True, daily=False):
             if page >= int(js.get("total_page") or 1) or not rows:
                 break
             page += 1
+    try:                                                  # 회사 화면 경고·현황판이 읽는 'DART 최신 보고서' 보관
+        __import__("health").save_latest(con, L); con.commit()
+    except Exception as x:  # noqa
+        print(f"[분기누락] 최신 보고서 보관 실패: {x}", flush=True)
     have = {tuple(r) for r in con.execute("SELECT DISTINCT corp_code, bsns_year, reprt_code FROM fin_kpi WHERE total_assets IS NOT NULL")}
     import re
     per_of = lambda n: (re.search(r"\((\d{4}\.\d{2})\)", n or "") or [None, "0000.00"])[1]
