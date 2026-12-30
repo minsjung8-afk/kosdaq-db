@@ -573,9 +573,34 @@ def collect(con, items, budget=None):
     return n
 
 
+SEED = Path(__file__).resolve().parent.parent / "mezz_ledger_seed.jsonl"      # 미리보기에서 이미 읽은 공시(공개 공시에서 읽은 값) → 반영 실행이 같은 원문을 다시 부르지 않게
+
+
+def dump(con):
+    """미리보기가 읽은 원장을 로그로 내보냄([원장] 줄) — 이 줄을 모아 SEED 파일로 두면 반영 때 재사용"""
+    import json
+    for r in con.execute(f"SELECT {','.join(COLS)} FROM mezz_ledger WHERE ok=1 ORDER BY rcept_no, seq"):
+        print("[원장]\t" + json.dumps(list(r), ensure_ascii=False), flush=True)
+
+
+def seed(con):
+    import json
+    if not SEED.exists():
+        return 0
+    rows = [json.loads(x) for x in SEED.read_text(encoding="utf-8").splitlines() if x.strip()]
+    new = {r[1] for r in rows if len(r) == len(COLS) and not have(con, r[1])}
+    for r in rows:
+        if r[1] in new:
+            con.execute(f"INSERT OR REPLACE INTO mezz_ledger ({','.join(COLS)}) VALUES ({','.join('?' * len(COLS))})", r)
+    con.commit()
+    print(f"[mezz-ledger] 미리보기에서 읽어 둔 공시 {len(new)}건 재사용(DART 호출 없음)", flush=True)
+    return len(new)
+
+
 def backfill(con, bgn=None, limit=None):
     """1회성: 잔액 보유사의 기준일 이후 공시를 채움. ① 이미 수집된 취득·매도 목록 ② 거래소·주요사항 목록에서 전환·행사까지."""
     ensure(con)
+    seed(con)
     if bgn == "1y":                                        # 2단계(선택): 잔액 보유사의 최근 1년 취득·전환·매도까지 — 보고서 잔액 자체가 틀린 경우(더코디 9회·에이팩트 3회)를 찾음
         held = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_outstanding WHERE COALESCE(remndr_amt,0) >= 1e6 AND kind<>'종류주식' AND issuer IS NULL")}
         it = [x for x in list_window(con, (date.today() - timedelta(days=365)).isoformat(), date.today().isoformat()) if x[0] in held]

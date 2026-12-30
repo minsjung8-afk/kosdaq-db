@@ -229,6 +229,11 @@ assert _s6["cur_amt"] == 1e10 and _s6["cur_chk"] and "20261201000009" in _s6["cu
 def _lim(*a, **k):
     raise RuntimeError("DART 자체 일일 한도 8,500콜 도달 — 한도")
 _ml.dart_get = _lim; assert _ml.list_window(con, "2026-10-01", "2026-12-30") == []                                                            # 한도에 걸려도 비교는 계속
+import json as _js, tempfile as _tf  # noqa
+from pathlib import Path as _Pa  # noqa
+_ml.SEED = _Pa(_tf.mkdtemp()) / "seed.jsonl"; _x1 = {**{c: None for c in _ml.COLS}, "corp_code": "90000001", "rcept_no": "20261030000099", "seq": 0, "ok": 1, "void": 0, "corr": 0, "ver": _ml.LEDGER_VER}
+_ml.SEED.write_text(_js.dumps([_x1[c] for c in _ml.COLS], ensure_ascii=False) + "\n", encoding="utf-8")
+assert _ml.seed(con) == 1 and _ml.have(con, "20261030000099") and _ml.seed(con) == 0                                                          # 읽어 둔 공시 재사용
 print("[OK] 메자닌 원장: 공시 7종 읽기, 잔액 계산 13사례, 이어서 채우기")
 
 common.DB_PATH.unlink()
