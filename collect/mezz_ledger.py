@@ -140,12 +140,12 @@ def _correction(rows, report_nm):
         elif col is not None:
             if len(r) >= 4 and len(r) > col and r[col]:
                 rs.append(r[col])
-                if re.search(r"철회|취소", r[col]) and (re.match(r"전체", k) or all(x in ("-", "") for x in ks[col + 1:])):
+                if re.search(r"철회|취소|해지|해제", r[col]) and (re.match(r"전체", k) or all(x in ("-", "") for x in ks[col + 1:])):
                     whole = True
             else:
                 col = None
     txt = " ".join(rs)
-    return corr, od, "철회" in n or bool(re.search(r"철회|취소", txt)), "철회" in n or whole or _n(txt) in ("철회", "취소", "공시철회")
+    return corr, od, "철회" in n or bool(re.search(r"철회|취소|해지|해제", txt)), "철회" in n or whole or _n(txt) in ("철회", "취소", "공시철회", "계약해지", "계약해제", "해지")
 
 
 # ---------- 문서별 파서 ----------
@@ -305,6 +305,10 @@ def parse(xml, report_nm, rcept_no="", doc=None):
         recs = _parse_acquired(rows, report_nm)
     else:
         recs = _parse_exercise(rows, report_nm)
+    blank = [r for r in recs if doc in ("취득결정", "매도결정") and not r.get("round") and not r.get("amount") and not r.get("isu_dd")]
+    if corr and blank:   # 정정 후 양식이 통째로 비어 있음 = 계약 해지로 결정 자체가 없어짐(파인테크닉스 20261021000227 '계약 해지', 더코디 20261110000431). 정정 전 금액을 읽지 않는다
+        void = True
+        recs = [r for r in recs if r not in blank]
     if corr and (void or wd and not any(r.get("amount") for r in recs)):   # 철회: 본문 금액이 '-'로 지워짐. 일부 철회(금액이 남은 정정)는 정정으로만 처리
         void = True
         recs = recs or [{"act": {"취득결정": "취득", "취득": "취득", "매도결정": "매도"}.get(doc, "전환"), "bond": bond_of(report_nm), "round": _round(report_nm)}]
@@ -381,6 +385,9 @@ def active(evs):
         prev = [p for p in order[:i] if p not in dead and docs[p][0].get("doc") == h.get("doc")
                 and (sig(p) & sig(rn) or not {x for x in sig(rn) if x[1]} or not {x for x in sig(p) if x[1]})]
         od = h.get("orig_dt")
+        for p in prev:                                     # '미정'으로 바꾼 중간 정정은 뒤 정정이 대체(최초 제출일을 하루 이틀 다르게 적는 경우: STX그린로지스 10/13 정정)
+            if od and docs[p][0].get("corr") and docs[p][0].get("orig_dt") and _dd(docs[p][0]["orig_dt"], od) <= 4 and all(e.get("amount") is None for e in docs[p]):
+                dead.add(p)
         if od:
             prev = [p for p in prev if _dd(docs[p][0].get("rcept_dt"), od) <= 4 and not docs[p][0].get("orig_dt") or docs[p][0].get("orig_dt") == od]   # 접수번호의 날짜는 접수일보다 앞설 수 있음(시선AI 0831… 접수 9/1)
         elif h.get("corr") and not h.get("void"):
@@ -480,6 +487,14 @@ def reconcile(row, evs, today):
             if r0 < base - max(SMALL, base * 0.01):
                 out["chk"] = f"{ps[-1]['eff_dt']} 공시 잔액 {max(r0, 0) / 1e8:,.1f}억과 다름 — 보고서 잔액에 회사가 되사서 보유한 사채가 들어 있을 수 있음"
                 out["ref"] = ps[-1]["rcept_no"]
+    if snap and snap[-1]["doc"] == "행사" and cur == snap[-1]["remaining"]:   # 전환 공시의 '미전환 잔액'에는 회사가 되사서 보유한 사채가 들어갈 수 있음 → 앞선 취득 공시의 '취득 후 잔액'에서 이어 계산한 값과 비교(시선AI 4회: 0억이어야 하는데 8.5억)
+        s1, pre = snap[-1], [e for e in snap[:-1] if e["doc"] in ("취득", "취득결정")]
+        if pre:
+            p0 = pre[-1]
+            r1 = p0["remaining"] + sum(sign(e) for e in flows if p0["eff_dt"] < e["eff_dt"] <= s1["eff_dt"])
+            if s1["remaining"] - max(r1, 0) > max(SMALL * 10, face * 0.005):
+                out["chk"] = out["chk"] or f"취득 공시로 이어 계산하면 {max(r1, 0) / 1e8:,.1f}억 — 전환 공시 잔액에 회사가 되사서 보유한 사채가 들어 있을 수 있음"
+                out["ref"] = out.get("ref") or p0["rcept_no"]
     if warr and (cur is None or cur >= SMALL):
         wa = sum(e.get("amount") or 0 for e in warr if e["act"] != "잔액")
         out["chk"] = out["chk"] or f"신주인수권 {wa / 1e8:,.1f}억 행사, 사채로 대신 납입했는지에 따라 잔액이 줄 수 있음"
@@ -602,6 +617,18 @@ def dump(con):
         print("[원장]\t" + json.dumps(list(r), ensure_ascii=False), flush=True)
 
 
+def sample(site, codes):
+    """시험 빌드에서 고른 회사의 완성 JSON을 로그로([자료] 코드 조각번호 base64) — 배포 전에 실제 화면을 그려 보기 위한 용도"""
+    import base64, gzip
+    for c in codes:
+        f = site / "data" / "c" / f"{c}.json"
+        if not f.exists():
+            print(f"[자료]\t{c}\t없음", flush=True); continue
+        b = base64.b64encode(gzip.compress(f.read_bytes())).decode()
+        for i in range(0, len(b), 6000):
+            print(f"[자료]\t{c}\t{i // 6000}\t{b[i:i + 6000]}", flush=True)
+
+
 def seed(con):
     import json
     if not SEED.exists():
@@ -702,7 +729,7 @@ def legacy(events, led):
     out = []
     for e in events or []:
         nm = e.get("report_nm") or ""
-        if e["rcept_no"] in seen or e.get("kind") not in ("전환", "교환", "행사", "취득", "상환") or "조정" in nm:
+        if e["rcept_no"] in seen or e.get("kind") not in ("전환", "교환", "행사", "취득", "상환") or "조정" in nm or re.search(r"전환(주식|우선주|상환)", re.sub(r"\s", "", nm)):   # 전환주식(종류주식) 전환은 사채 잔액과 무관
             continue
         amt = e["amount"] if (e.get("amount") or 0) >= SMALL else None
         ok = int(amt is not None or e.get("remaining") is not None)
