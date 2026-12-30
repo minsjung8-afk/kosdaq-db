@@ -235,6 +235,10 @@ def main():
             if a.limit:
                 cand = cand[:a.limit]
             mezz.run(set(cand), new_only=True, issues=False)
+        elif a.type in ("상환원장", "상환원장1년"):   # 2026-12-30 사용자 '상환이력 로직 재구성': 잔액 기준일 이후 취득·매도·전환·행사 공시 원문을 원장(mezz_ledger)에 채우고 전후 비교 출력. --limit N = 이번에 읽을 원문 수(나머지는 다음 실행에 이어서)
+            import mezz_ledger
+            mezz_ledger.backfill(con, bgn="1y" if a.type.endswith("1년") else None, limit=a.limit)
+            mezz_ledger.compare(con)
         elif a.type == "철회스캔":          # 2026-11-29: 잔액 근거 없는 회사의 주요사항보고서 목록에서 발행결정 철회를 찾아 mezz_event(철회) 기록 후 그 회사들 재파싱
             held = {r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_outstanding WHERE remndr_amt IS NOT NULL")}
             cand = [r[0] for r in con.execute("""SELECT DISTINCT i.corp_code FROM mezz_issue i WHERE i.kind IN ('CB','BW','EB') AND COALESCE(i.pymd, i.bddd, '') >= date('now','-4 years')""")]
@@ -308,6 +312,10 @@ def main():
         if a.type == "전체등급":            # 2026-10-25: ICR + 일반사채 + 기업어음 + 전자단기사채 전수(15개월, --limit로 일수 지정)
             import unlisted2
             unlisted2.run(days=a.limit or 456)
+        elif a.type in ("상환원장", "상환원장1년"):         # 2026-12-30 메자닌 잔액 미리보기: 공시 원문까지 읽어 전후 비교표만 만들고 DB·사이트는 그대로(이 job은 DB를 올리지 않고 배포도 안 함) → outputs 아티팩트의 unlisted_candidates.xlsx
+            import mezz_ledger
+            mezz_ledger.backfill(con, bgn="1y" if a.type.endswith("1년") else None, limit=a.limit)
+            mezz_ledger.compare(con, out_path="unlisted_candidates.xlsx")
         else:
             import unlisted
             unlisted.run(years=(a.years[0] if a.years else 3), max_pages=a.max_pages, ttype=a.type)
@@ -613,6 +621,7 @@ def main():
         steps = [("periodic", lambda: __import__("periodic_new").process(con)),
                  ("periodic_gap", lambda: __import__("periodic_new").gaps(con, daily=True)),   # 2026-12-30 포스코인터내셔널 3Q 미반영: 매일 밤 DART 정기보고서 목록과 우리 재무·주석을 거꾸로 대조(목록 약 45콜)
                  ("mezz", lambda: mezz.run(xcs, new_only=True, budget_sec=_budget(50 * 60))),   # 2026-11-30: 50분 예산 — v6 승격 후 사흘 연속 mezz에서 200분 소진·뒤 단계 미실행
+                 ("mezz_ledger", lambda: __import__("mezz_ledger").daily(con)),   # 2026-12-30 메자닌 원장: 못 읽었거나 빠진 취득·전환·매도 공시 재시도(목록 약 20콜)
                  ("biz", lambda: business.run((lambda _d, _a: [c for c in ccs if c not in _d and c not in _a])(done("business"), audit_only(con)), a.year - 1)),   # 감사보고서만 내는 비상장사는 사업보고서가 없어 매일 헛조회 → 제외(2026-10-25)
                  ("summarize", lambda: (__import__("summarize").run_all(None, model="haiku55", force=False),
                                         __import__("summarize").run_unlisted(None, model="haiku55", force=False))),   # 2026-12-06 haiku-5-5로 고정(4-5 대비 1/10 비용, 2,924사 재생성 검증). 새로 받은 사업보고서만 요약 + 사업보고서 없는 비상장사(감사보고서·신평서 기반)

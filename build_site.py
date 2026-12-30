@@ -474,7 +474,7 @@ def company_detail(con, c):
         "conv_bonds": [],
         "mezz_out": q(con, "SELECT * FROM mezz_outstanding WHERE corp_code=? ORDER BY kind, exprd_dd", cc),
         "mezz_chk": _safe(lambda: (q(con, "SELECT report_nm, at FROM mezz_checked WHERE corp_code=? AND report_nm LIKE ? ORDER BY rcept_no DESC LIMIT 1", cc, f"%#v{_mezz_ver()}") or [None])[0]),   # 2026-11-29 사용자('전환사채 잔액 없는 것도 봐야'): 현행 파서(v6 발행실적표·주석 폴백)로 점검한 것만 '점검 완료' — 구버전(#v5)은 2026 양식에서 표가 없어 헛점검이므로 '미점검'으로 둠
-        "mezz_events": _safe(lambda: q(con, "SELECT rcept_no, rcept_dt, kind, round, amount, shares, price, remaining, report_nm FROM mezz_event WHERE corp_code=? ORDER BY rcept_dt DESC LIMIT 30", cc)),
+        "mezz_events": _safe(lambda: q(con, "SELECT rcept_no, rcept_dt, kind, round, amount, shares, price, remaining, report_nm FROM mezz_event WHERE corp_code=? ORDER BY rcept_dt DESC LIMIT 60", cc)),   # 아래 _mezz_now에서 원장 행과 합침
         "mezz_issue": _eb_target(con, c, q(con, "SELECT * FROM mezz_issue WHERE corp_code=? ORDER BY COALESCE(bddd, pymd, rcept_no) DESC", cc)),
         "audit_bonds": _safe(lambda: q(con, "SELECT rcept_no, kind, name, face_amt, remndr_amt, basis, maturity, rate, src, model, at FROM audit_mezz WHERE corp_code=? ORDER BY COALESCE(maturity,'9999'), kind, name", cc)) or [],   # 2026-12-06 3-2-1 일반사채·신종자본증권(감사보고서 주석 AI 추출)
         "review_points": _safe(lambda: (lambda r: {**json.loads(r[0]["json"]), "rcept_no": r[0]["rcept_no"]} if r else None)(_safe_q(con, "SELECT rcept_no, json FROM review_points WHERE corp_code=?", cc))),   # 2026-12-09 심사 포인트 시안
@@ -486,6 +486,10 @@ def company_detail(con, c):
                                 ORDER BY COALESCE(rcept_no,'') DESC, bsns_year DESC, CASE COALESCE(reprt_code,'11011') WHEN '11014' THEN 3 WHEN '11012' THEN 2 WHEN '11013' THEN 1 ELSE 0 END DESC LIMIT 1)
                                ORDER BY trmend_book_amt DESC LIMIT 8""", cc, cc),   # 최신 보고서(접수번호 최대) 세트
     }
+    try:
+        __import__("mezz_ledger").attach(con, cc, d)         # 2026-12-30 사용자 '상환이력 로직 재구성': 보고서 잔액 → 오늘 기준 잔액(cur_*), 합계 d["mezz_now"]
+    except Exception as e:  # noqa
+        print("[site] mezz_now 실패", c.get("stock_code"), e); d["mezz_now"] = None
     # 2026-10-29 사용자 결정: 타사 보증부 등급(은행·계열사 지급보증·신용보강 사채·CP)은 대상회사 신용도가 아니므로 대표 등급·플래그·평가서 요약에서 제외(이력 표에는 '보증부'로 남김)
     _guar_pdf(con)
     mark_guar(d["ratings"] or [], (c.get("stock_code"), c.get("corp_code")))
@@ -517,11 +521,12 @@ def company_detail(con, c):
             if r in halt: n += 1
             else: break
         d["flags"].insert(0, ("거래정지", "red", f"{prices[-n]['dt']}부터 {n}거래일 연속 거래 없음(종가 {prices[-1]['close']:,.0f}원 고정)"))
-    cb_tot = sum(r["remndr_amt"] or 0 for r in d["mezz_out"] if r["kind"] != "종류주식" and not r.get("issuer"))   # 2026-11-29 실리콘투 RCS 3,000억: 종류주식은 자본이라 사채 잔액 플래그에서 제외
+    _cur = lambda r: r.get("cur_amt") if d.get("mezz_now") else r["remndr_amt"]   # 2026-12-30 오늘 기준 잔액으로 판정(상환·전환이 끝난 사채로 경고가 뜨지 않게)
+    cb_tot = sum(_cur(r) or 0 for r in d["mezz_out"] if r["kind"] != "종류주식" and not r.get("issuer"))   # 2026-11-29 실리콘투 RCS 3,000억: 종류주식은 자본이라 사채 잔액 플래그에서 제외
     ps0 = d["price_summary"] or {}
     if cb_tot and ps0.get("mcap") and cb_tot > ps0["mcap"] * 0.2:
         d["flags"].append(("CB·BW 잔액 > 시총 20%", "amber", f"잔액 {cb_tot/1e8:,.0f}억 / 시총 {ps0['mcap']/1e8:,.0f}억"))
-    if ps0.get("close") and any((r["cv_prc"] or 0) > ps0["close"] * 1.5 and (r["remndr_amt"] or 0) > 0 and r["kind"] not in ("EB", "종류주식") and not r.get("issuer") for r in d["mezz_out"]):   # 2026-11-27 사용자: EB 교환가는 교환대상(타사 주식) 기준이라 발행사 주가와 비교하지 않음
+    if ps0.get("close") and any((r["cv_prc"] or 0) > ps0["close"] * 1.5 and (_cur(r) or 0) > 0 and r["kind"] not in ("EB", "종류주식") and not r.get("issuer") for r in d["mezz_out"]):   # 2026-11-27 사용자: EB 교환가는 교환대상(타사 주식) 기준이라 발행사 주가와 비교하지 않음
         d["flags"].append(("전환가 > 주가×1.5 메자닌 보유", "amber", "전환 유인 낮음 → 조기상환(풋)·리픽싱 부담"))
     if ps0.get("close") and any((r["lw_prc"] or 0) and r["lw_prc"] < ps0["close"] * 0.8 and r["kind"] in ("CB", "BW") for r in d["mezz_issue"]):
         d["flags"].append(("리픽싱 최저가 < 주가×0.8", "amber", "하향 리픽싱 여지 → 희석 가능"))

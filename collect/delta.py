@@ -13,12 +13,20 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import connect, dart_get, log, now, to_num  # noqa: E402
 from business import EVENT_FLAGS, _strip, fetch_document_xml, fetch_major_reports  # noqa: E402
+import mezz_ledger as _ml  # noqa: E402
 
 MEZZ_KW = {"전환청구권행사": "전환", "신주인수권행사": "행사", "교환청구권행사": "교환", "조기상환청구권행사": "상환",
            "사채조기상환": "상환", "전환가액의조정": "리픽싱", "행사가액의조정": "리픽싱", "교환가액의조정": "리픽싱",
            "발행후만기전사채취득": "취득"}   # 2026-12-02 에코프로 EB 24회: 콜옵션 행사로 발행사가 만기 전 취득 → 취득 후 권면 잔액(remaining)까지 기록
 NUM = r"([0-9][0-9,]*)"
 _MZ_DEC_RE = re.compile(r"(전환사채|신주인수권부사채|교환사채)권?발행결정")
+
+
+def _kind(nm):
+    """제목 → 이벤트 종류. 2026-12-30: '신주인수권행사가액의조정'·'전환가액ㆍ신주인수권행사가액ㆍ교환가액의조정(안내공시)'이 '신주인수권행사'에 먼저 걸려 '행사'로 저장되던 문제 → 가격 조정을 먼저 판정"""
+    if "가액" in nm and "조정" in nm:
+        return "리픽싱"
+    return next((v for k, v in MEZZ_KW.items() if k in nm), None)
 
 
 def _withdrawal_kind(nm, rcept_no):
@@ -79,9 +87,21 @@ def parse_mezz_event(xml_text, kind):
 
 def run(days=None, bgn=None, end=None):
     con = connect()
+    _ml.ensure(con)                                          # 원장·수시공시 표(remaining 칸 포함)
     con.execute("""CREATE TABLE IF NOT EXISTS mezz_event (corp_code TEXT, rcept_no TEXT PRIMARY KEY, rcept_dt TEXT, kind TEXT,
                    round INTEGER, amount REAL, shares REAL, price REAL, report_nm TEXT, fetched_at TEXT)""")
     cmap = {r["corp_code"]: r["stock_code"] for r in con.execute("SELECT corp_code, stock_code FROM company")}
+    wrong = con.execute("SELECT rcept_no FROM mezz_event WHERE kind='행사' AND report_nm LIKE '%가액%조정%'").fetchall()   # 2026-12-30: '행사'로 잘못 저장된 가격 조정 공시 → 리픽싱으로 재파싱(1회성, 약 30건)
+    for (rn,) in wrong[:80]:
+        try:
+            ev = parse_mezz_event(fetch_document_xml(rn), "리픽싱")
+            con.execute("UPDATE mezz_event SET kind='리픽싱', amount=NULL, shares=NULL, round=COALESCE(?,round), price=? WHERE rcept_no=?", (ev["round"], ev["price"], rn))
+        except Exception as e:  # noqa
+            if "한도" in str(e):
+                break
+    if wrong:
+        con.commit()
+        print(f"[delta] 가격 조정을 행사로 잘못 저장한 {len(wrong)}건 재파싱", flush=True)
     # 2026-12-02: 회차를 가격으로 오인한 리픽싱 이벤트(price < 100) 재파싱 — 최근 1년치, 건당 DART 1콜
     bad = con.execute("SELECT rcept_no FROM mezz_event WHERE kind='리픽싱' AND price IS NOT NULL AND price < 100 AND rcept_dt >= ?",
                       ((date.today() - timedelta(days=365)).strftime("%Y%m%d"),)).fetchall()
@@ -97,7 +117,7 @@ def run(days=None, bgn=None, end=None):
         con.commit()
         print(f"[delta] 리픽싱 가격 오인 {len(bad)}건 재파싱", flush=True)
     # 2026-12-02: 회차가 표 칸으로 나뉘어 round=NULL로 남은 이벤트(에코프로 EB 24회 취득) 재파싱 — 1년치, 건당 1콜
-    norn = con.execute("SELECT rcept_no, kind FROM mezz_event WHERE round IS NULL AND kind IN ('취득','전환','행사','교환','상환','리픽싱') AND rcept_dt >= ?",
+    norn = con.execute("SELECT rcept_no, kind FROM mezz_event WHERE round IS NULL AND kind IN ('상환','리픽싱') AND rcept_dt >= ?",
                        ((date.today() - timedelta(days=365)).strftime("%Y%m%d"),)).fetchall()
     n_fix = 0
     for rn, kd in norn[:60]:
@@ -123,7 +143,7 @@ def run(days=None, bgn=None, end=None):
     if bgn > end:
         print(f"[delta] 최신 상태 ({bgn} > {end})")
         return
-    page, n_list, n_mezz, n_major, n_evt = 1, 0, 0, 0, 0
+    page, n_list, n_mezz, n_major, n_evt, n_led = 1, 0, 0, 0, 0, 0
     new_dec = {}                                  # 2026-12-01: 신규 CB·BW·EB 발행결정 공시 회사 → 당일 발행결정 API 재수집(그동안 분기보고서 재파싱 때까지 3개월 공백)
     while True:
         js = dart_get("list", bgn_de=bgn, end_de=end, page_no=page, page_count=100)
@@ -136,8 +156,14 @@ def run(days=None, bgn=None, end=None):
             n_list += 1
             if _MZ_DEC_RE.search(nm) or "기타주식" in nm and "발행결정" in nm or "상환전환우선주" in nm and "발행결정" in nm:
                 new_dec[cc] = r["rcept_no"]
-            kind = next((v for k, v in MEZZ_KW.items() if k in nm), None) or _withdrawal_kind(nm, r["rcept_no"])
-            if kind:
+            kind = _kind(nm) or _withdrawal_kind(nm, r["rcept_no"])
+            if _ml.classify(nm):                            # 2026-12-30 취득·취득결정·매도결정·전환·교환·행사는 원장(mezz_ledger)으로: 회차별·날짜별 금액과 공시 잔액까지 저장
+                if not _ml.have(con, r["rcept_no"]):
+                    try:
+                        n_led += 1 if _ml.store(con, cc, r["rcept_no"], r["report_nm"]) else 0
+                    except Exception as e:  # noqa
+                        log(con, cc, "mezz_ledger", "fail", f"{r['rcept_no']} {e}")
+            elif kind:
                 if con.execute("SELECT 1 FROM mezz_event WHERE rcept_no=?", (r["rcept_no"],)).fetchone():
                     continue
                 try:
@@ -179,7 +205,7 @@ def run(days=None, bgn=None, end=None):
                     break
         con.commit()
     log(con, "-", "delta", "ok", date.today().isoformat())
-    print(f"[delta] {bgn}~{end}: 목록 {page}p, 대상회사 공시 {n_list}건 · 메자닌 이벤트 {n_mezz} · 신규 발행결정 {len(new_dec)}사/{n_dec}건 · 5%보고 {n_major} · 이벤트 {n_evt}", flush=True)
+    print(f"[delta] {bgn}~{end}: 목록 {page}p, 대상회사 공시 {n_list}건 · 메자닌 원장 {n_led} · 메자닌 이벤트 {n_mezz} · 신규 발행결정 {len(new_dec)}사/{n_dec}건 · 5%보고 {n_major} · 이벤트 {n_evt}", flush=True)
 
 
 def scan_withdrawals(con, corp_codes, days=1500):

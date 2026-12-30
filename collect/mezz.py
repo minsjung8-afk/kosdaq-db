@@ -307,6 +307,8 @@ def _parse_tables(seg, out, lead_extra="", own=None, pre=""):
         if not kind:
             continue
         unit = _unit(lead)
+        _bm = re.search(r"기준일\s*[:：]?\s*(20\d{2}\s*[.\-/년]\s*\d{1,2}\s*[.\-/월]\s*\d{1,2})", lead)
+        base_dd = _d(_bm.group(1)) if _bm else None           # 2026-12-30 표에 적힌 잔액 기준일(보통 분기말) — 수시공시 반영은 접수일이 아니라 이 날 뒤부터
         colres = _columns(trs)
         cols, nhead = (colres if colres else ([], 0))
         fields = [_field(c) for c in cols] if cols else []
@@ -367,6 +369,7 @@ def _parse_tables(seg, out, lead_extra="", own=None, pre=""):
                 row["kind"] = "종류주식"
             if row:                                                   # 2026-12-02 에코프로: 연결 표의 '제5회 에코프로비엠무기명식 … 전환사채' — 회차 뒤에 끼인 회사명이 보고 회사와 다르면 종속회사 발행분
                 row["issuer"] = _embedded_issuer(row["name"], own)
+                row["base_dd"] = base_dd
             if row and not any(r["kind"] == row["kind"] and r["name"] == row["name"] and r["isu_dd"] == row["isu_dd"] for r in out):
                 out.append(row)
     return len(out) - n0
@@ -696,7 +699,13 @@ def outstanding_from_notes(xml_text, issues, events=None, rcept_dt=None, notes=N
 def _issues_events(con, corp_code):
     issues = [dict(r) for r in con.execute("SELECT * FROM mezz_issue WHERE corp_code=? AND kind IN ('CB','BW','EB')", (corp_code,))]
     try:
-        events = [dict(r) for r in con.execute("SELECT rcept_dt, kind, round, amount, report_nm FROM mezz_event WHERE corp_code=?", (corp_code,))]
+        events = [dict(r) for r in con.execute("SELECT rcept_no, rcept_dt, kind, round, amount, report_nm FROM mezz_event WHERE corp_code=?", (corp_code,))]
+        import mezz_ledger as _ml                          # 2026-12-30 취득·매도·전환·행사 금액은 원장(정정·철회 제외, 효력일 기준)으로 대체. 원장이 아직 안 읽은 옛 공시만 mezz_event 값을 씀
+        led = _ml.events_of(con, corp_code)
+        seen = {e["rcept_no"] for e in led}
+        events = [e for e in events if e["rcept_no"] not in seen] + \
+                 [{"rcept_no": e["rcept_no"], "rcept_dt": e["eff_dt"], "kind": "상환" if e["act"] == "취득" else e["act"], "round": e["round"], "amount": e["amount"], "report_nm": e["report_nm"]}
+                  for e in _ml.active([x for x in led if x["ok"] and not x["ccy"]]) if e["act"] not in ("잔액", "매도") and e["amount"] and not (e["act"] == "행사" and e["bond"] == "BW")]
         for e in events:                                   # DART 목록의 접수일은 'YYYYMMDD' → 보고서 날짜(YYYY-MM-DD)와 비교하려면 통일(2026-11-29 버그: 문자열 비교가 항상 어긋났음)
             d = (e.get("rcept_dt") or "").replace("-", "")
             if len(d) == 8:
@@ -729,18 +738,20 @@ def fetch_outstanding(con, corp_code):
             r["issuer"] = None                             # DB에 없는 낱말(예: '국내')은 회사명으로 보지 않음
     src = nm
     issues, events = _issues_events(con, corp_code)
+    import mezz_ledger as _ml
+    rep_dd = _ml.report_end(nm) or f"{rcept[:4]}-{rcept[4:6]}-{rcept[6:8]}"   # 2026-12-30: 잔액은 분기말 기준이므로 '일부상환' 차감도 분기말까지만(접수일까지 빼면 화면에서 한 번 더 빠짐)
     if rows and issues:                                    # 2026-12-02 HLB생명과학: 미상환 CB 표만 있고 EB 표가 없어 EB 15·16회가 '미확인'으로 남음 → 표에 없는 종류만 발행실적표(상환여부)로 보강
         have_kinds = {r["kind"] for r in rows}
         miss_iss = [i for i in issues if i["kind"] in ("CB", "BW", "EB") and i["kind"] not in have_kinds]
         if miss_iss:
-            rd = f"{rcept[:4]}-{rcept[4:6]}-{rcept[6:8]}"
+            rd = rep_dd
             extra = outstanding_from_issue_table(xml, miss_iss, own={"names": [_norm_co(n) for n in names], "first": None}, events=events, rcept_dt=rd)
             if extra:
                 rows.extend(extra)
                 src = f"{nm} ※{'·'.join(sorted({r['kind'] for r in extra}))}는 발행실적표 상환여부 기준"
     if not rows:                                           # v6: 2026 양식(미상환 CB 표 없음) → 발행실적 표 상환여부 + 발행결정 공시로 복원
         if issues:
-            rd = f"{rcept[:4]}-{rcept[4:6]}-{rcept[6:8]}"
+            rd = rep_dd
             rows = outstanding_from_issue_table(xml, issues, own={"names": [_norm_co(n) for n in names], "first": None}, events=events, rcept_dt=rd)
             if rows:
                 src = f"{nm} ※발행실적표 상환여부 기준"
@@ -749,7 +760,7 @@ def fetch_outstanding(con, corp_code):
                 if rows:
                     src = f"{nm} ※재무제표 주석 기준"
         else:                                              # 발행결정이 DB에 없는 회사(3년 넘은 CB만 남은 경우, 2026-11-29 전수점검): 발행실적표의 종류 표기 + 주석 액면 근거만으로
-            rd = f"{rcept[:4]}-{rcept[4:6]}-{rcept[6:8]}"
+            rd = rep_dd
             own = {"names": [_norm_co(n) for n in names], "first": None}
             for it in issue_table_rows(xml):
                 if not it["isu"] or "미상환" not in it["rec"].replace(" ", "") or not re.search(r"전환|교환|신주인수", it["knd"]):
@@ -816,9 +827,9 @@ def fetch_outstanding(con, corp_code):
     con.execute("DELETE FROM mezz_outstanding WHERE corp_code=?", (corp_code,))
     for r in rows:
         con.execute("""INSERT INTO mezz_outstanding (corp_code, rcept_no, report_nm, kind, name, isu_dd, exprd_dd, face_amt, cv_rt, cv_prc,
-                       remndr_amt, remndr_stock, period, fetched_at, issuer) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       remndr_amt, remndr_stock, period, fetched_at, issuer, base_dd) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (corp_code, rcept, src, r["kind"], r["name"], r["isu_dd"], r["exprd_dd"], r["face_amt"], r["cv_rt"], r["cv_prc"],
-                     r["remndr_amt"], r["remndr_stock"], r["period"], now(), r.get("issuer")))
+                     r["remndr_amt"], r["remndr_stock"], r["period"], now(), r.get("issuer"), r.get("base_dd") or rep_dd))
     con.execute("INSERT OR REPLACE INTO mezz_checked VALUES (?,?,?,?)", (corp_code, rcept, f"{nm}#v{PARSER_VER}", now()))
     con.commit()
     return len(rows)

@@ -168,6 +168,17 @@ def run(con=None, sample=12):
         for (cc, job), lst in last3.items():
             if len(lst) == 3 and all(s == "fail" for s, _ in lst) and cc in names:
                 add("메자닌 수집 3회 연속 실패", cc, f"{job}: {lst[0][1][:60]}")
+        try:                                                       # 2026-12-30 원장: 읽지 못한 공시가 있거나 만기가 지났는데 잔액이 남은 회사
+            import mezz_ledger as _ml
+            _ml.ensure(con)
+            for r in con.execute("SELECT corp_code, rcept_no, report_nm FROM mezz_ledger WHERE ok=0 AND rcept_dt >= date('now','-120 days')"):
+                if r[0] in names:
+                    add("메자닌 공시 읽기 실패(취득·전환·매도)", r[0], f"{r[1]} {(r[2] or '')[:30]}")
+            for r in con.execute("SELECT corp_code, name, exprd_dd, remndr_amt FROM mezz_outstanding WHERE COALESCE(remndr_amt,0) >= 1e6 AND kind<>'종류주식' AND issuer IS NULL AND exprd_dd < date('now')"):
+                if r[0] in names:
+                    add("만기 지난 메자닌에 잔액 있음", r[0], f"{(r[1] or '')[:24]} 만기 {r[2]} · {r[3]/1e8:,.1f}억")
+        except Exception as e:  # noqa
+            print("[dq] 메자닌 원장 점검 실패:", e)
         mezz = {"parser_ver": PV, "status": st, "stale": len(stale)}
         print(f"[dq] 메자닌 상태: " + " · ".join(f"{k} {v}사" for k, v in st.items()) + f" · 갱신 대기 {len(stale)}사", flush=True)
     except Exception as e:  # noqa
