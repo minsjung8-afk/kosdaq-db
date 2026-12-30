@@ -830,6 +830,8 @@ def apply(rows, issues, evs, today=None, base_nm=None, withdrawn=()):
         b = bond_of(o.get("name")) if o.get("kind") in ("CB", "BW", "EB") else None
         if b and b != o["kind"] and len(re.findall(r"전환사채|교환사채|신주인수권부사채", o["name"])) == 1:
             o["kind"] = b
+        if (o.get("face_amt") or 0) < SMALL and (o.get("cv_prc") or 0) >= 1e8:   # 표의 칸이 밀려 발행액이 행사가 칸에 들어간 행(엘앤에프 BW 7회) → 발행액으로 옮기고 행사가는 발행결정 값을 씀
+            o["face_amt"], o["cv_prc"], o["cv_rt"] = o["cv_prc"], None, None
     kept = [o for o in rows if not fresh(o)]
     got = {(o["kind"], tm_of(o.get("name")) or "") for o in kept if not o.get("issuer")}
     if end:
@@ -907,6 +909,17 @@ def apply(rows, issues, evs, today=None, base_nm=None, withdrawn=()):
                      "cur_amt": e["remaining"], "cur_dt": e["eff_dt"], "cur_tag": "일부 취득", "cur_src": [e["rcept_no"]], "cur_chk": None, "cur_note": "정기보고서 미상환 표에 없는 사채", "cur_plan": [], "base_dd": None})
         kept[-1]["q_amt"] = e["remaining"] + (e.get("amount") or 0)      # 분기말에도 있었으나 보고서 표에 빠진 사채
         tot["cur"] += e["remaining"]; tot["q"] += kept[-1]["q_amt"]; tot["acq"] -= e.get("amount") or 0; tot["q_add"] = tot.get("q_add", 0) + kept[-1]["q_amt"]
+    # 발행결정은 있는데 보고서에서 잔액을 못 찾은 사채(화면 표에 '미확인'으로 남는 행) → 합계에서 빠졌다는 사실을 요약 줄에 알림(HD한국조선해양 2회)
+    seen = {(o["kind"], tm_of(o.get("name")) or "") for o in kept if not o.get("issuer")}
+    m = re.search(r"※([A-Z·]+)는 발행실적표", base_nm or "")
+    fb = set(m.group(1).split("·")) if m else ({"CB", "BW", "EB"} if "※" in (base_nm or "") else set())
+    table = {o["kind"] for o in rows if not fresh(o)} - fb  # 미상환 표가 직접 다룬 종류: 그 표에 없는 회차는 상환 완료로 봄(화면과 같은 규칙)
+    for (k, t), i in iss.items():
+        if (k not in ("CB", "BW", "EB") or not t or (k, t) in seen or (k, t) in set(withdrawn) or k in table or not kept or not i.get("face_amt")
+                or not i.get("pymd") or i["pymd"] > today or (i.get("mtd") or "9") < today
+                or any(e.get("remaining") is not None and str(e.get("round") or "") == t and e.get("bond") in (k, None) and (e.get("eff_dt") or "9") <= today for e in evs)):
+            continue
+        tot["miss"] = tot.get("miss", 0) + 1; tot["miss_face"] = tot.get("miss_face", 0.0) + i["face_amt"]
     return kept, tot
 
 

@@ -272,6 +272,14 @@ from pathlib import Path as _Pa  # noqa
 _ml.SEED = _Pa(_tf.mkdtemp()) / "seed.jsonl"; _x1 = {**{c: None for c in _ml.COLS}, "corp_code": "90000001", "rcept_no": "20261030000099", "seq": 0, "ok": 1, "void": 0, "corr": 0, "ver": _ml.LEDGER_VER}
 _ml.SEED.write_text(_js.dumps([_x1[c] for c in _ml.COLS], ensure_ascii=False) + "\n", encoding="utf-8")
 assert _ml.seed(con) == 1 and _ml.have(con, "20261030000099") and _ml.seed(con) == 0                                                          # 읽어 둔 공시 재사용
+# 발행결정만 있고 보고서에서 잔액을 못 찾은 사채는 '합계에서 빠짐'으로 셈(HD한국조선해양 2회). 미상환 표가 있는 종류·만기 경과·철회·전량 취득은 제외
+_iu = [{"kind": "EB", "tm": "2", "rcept_no": "20260401002847", "pymd": "2026-05-04", "mtd": "2999-05-04", "face_amt": 23722 * _E8}, {"kind": "EB", "tm": "9", "rcept_no": "20200401000001", "pymd": "2020-05-04", "mtd": "2023-05-04", "face_amt": _E8 * 50}]
+_ru = lambda nm: [{**_ro(1, "2025-03-28", 100 * _E8), "kind": "EB", "name": "제1회 교환사채", "report_nm": nm}]
+assert _ml.apply(_ru("분기보고서 (2026.09) ※발행실적표 상환여부 기준"), _iu, [], today="2026-12-30")[1].get("miss") == 1
+assert _ml.apply(_ru("분기보고서 (2026.09)"), _iu, [], today="2026-12-30")[1].get("miss") is None
+assert _ml.apply(_ru("분기보고서 (2026.09) ※발행실적표 상환여부 기준"), _iu, [], today="2026-12-30", withdrawn={("EB", "2")})[1].get("miss") is None
+_rx = _ml.apply([{**_ro(7, "2025-09-09", 878 * _E8), "kind": "BW", "name": "제7회 무기명식 신주인수권부사채", "face_amt": None, "cv_prc": 3000 * _E8}], [], [], today="2026-12-30")[0][0]
+assert (_rx["face_amt"], _rx["cv_prc"], _rx["cur_amt"]) == (3000 * _E8, None, 878 * _E8)                                                         # 칸이 밀린 표(엘앤에프 7회)
 # 배포한 날 못 읽은 보고서: 이미 읽었다는 표시가 있어도 다시 읽고, 못 읽으면 표시를 되돌려 다음 실행에서 이어 함
 import mezz as _mz2  # noqa
 con.execute("INSERT INTO company (corp_code, stock_code, corp_name, market, acc_mt) VALUES ('90000002','999902','재독시험','KOSPI','12')")
