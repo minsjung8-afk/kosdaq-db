@@ -23,7 +23,7 @@ def cfg():
         by = defaultdict(list)
         for x in j.get("items") or []:
             by[x["corp"]].append(x)
-        _C.update(items=by, drop={x["corp"] for x in j.get("drop_interim") or []}, n=defaultdict(int), skip=[])
+        _C.update(items=by, drop={x["corp"] for x in j.get("drop_interim") or []}, net_bond={x["corp"] for x in j.get("net_bond") or []}, n=defaultdict(int), skip=[])
     return _C
 
 
@@ -90,6 +90,10 @@ def apply_db(con):
                 con.execute(upd, (new, cc, r[0])); done += n
     con.commit()
     try:
+        _bond_db(con)
+    except Exception as e:  # noqa
+        print("[text_fix] 총차입금 다시 계산 실패:", repr(e), flush=True)
+    try:
         for n, in con.execute("SELECT DISTINCT c.corp_name||'('||COALESCE(NULLIF(c.stock_code,''),c.corp_code)||')' FROM fin_raw f JOIN company c USING(corp_code) WHERE f.sj_div='CF' AND f.reprt_code='11011' AND (f.account_nm LIKE '%공기구비품%취득%' OR f.account_nm LIKE '%공기구비품%증가%')"):
             SUS["재무: 현금흐름표의 공기구비품 취득이 Capex에서 빠졌을 수 있음"].add(n)
     except Exception as e:  # noqa
@@ -114,6 +118,44 @@ def _log(f):
         except Exception as e:  # noqa — 한 회사가 실패해도 사이트는 만든다
             cfg()["skip"].append(((d.get("company") or {}).get("corp_name"), f.__name__, repr(e)))
     return g
+
+
+def _dup_bonds(detail):
+    """같은 이름의 사채 줄 두 개(액면·순액, 차이 2% 이내) → 큰 쪽(액면) 줄 번호"""
+    out = []
+    for i, a in enumerate(detail):
+        for j, b in enumerate(detail):
+            if i != j and a[0] == b[0] and "사채" in a[0] and a[2] == b[2] and a[3] and b[3] and (a[3] > b[3] or (a[3] == b[3] and i < j)) and a[3] <= b[3] * 1.02 and j not in out and i not in out:
+                out.append(i)
+    return out
+
+
+def net_bond_corps():
+    """사채 액면과 순액(할인발행차금을 뺀 금액)을 재무상태표에 같은 이름으로 함께 적는 회사 — financials.borrow_items가 액면 줄을 뺀다"""
+    return cfg()["net_bond"]
+
+
+def _bond_db(con):
+    """그 회사들의 fin_kpi 총차입금과 거기서 나온 값만 다시 계산(다른 칸은 손대지 않음)"""
+    import sys as _s
+    _s.path.insert(0, str(Path(__file__).resolve().parent / "collect"))
+    from financials import _borrowings
+    n = 0
+    con.execute("CREATE TABLE IF NOT EXISTS text_fix_kpi (corp_code TEXT, fs_div TEXT, bsns_year TEXT, reprt_code TEXT, before TEXT, done_at TEXT)")
+    for cc in cfg()["net_bond"]:
+        for fs, y, rc, b0, cash, ta, e, op, nb, bd, nd, bo in con.execute("SELECT fs_div, bsns_year, reprt_code, borrowings, cash, total_assets, ebitda, op_income, net_borrowings, borrow_dep, nd_ebitda, borrow_op FROM fin_kpi WHERE corp_code=?", (cc,)).fetchall():
+            rows = [dict(zip(("corp_code", "sj_div", "account_id", "account_nm", "thstrm_amount", "ord"), r)) for r in con.execute(
+                "SELECT corp_code, sj_div, account_id, account_nm, thstrm_amount, ord FROM fin_raw WHERE corp_code=? AND fs_div=? AND bsns_year=? AND reprt_code=?", (cc, fs, y, rc)).fetchall()]
+            b1 = _borrowings(rows)[0]
+            if b0 is None or b1 is None or b1 >= b0:
+                continue
+            net = b1 - (cash or 0)
+            con.execute("INSERT INTO text_fix_kpi VALUES (?,?,?,?,?,datetime('now','localtime'))", (cc, fs, y, rc, json.dumps([b0, nb, bd, nd, bo])))
+            con.execute("UPDATE fin_kpi SET borrowings=?, net_borrowings=?, borrow_dep=?, nd_ebitda=?, borrow_op=? WHERE corp_code=? AND fs_div=? AND bsns_year=? AND reprt_code=?",
+                        (b1, net, round(b1 / ta * 100, 1) if ta else None, round(net / e, 1) if e and e > 0 else None, round(b1 / op, 1) if op and op > 0 else None, cc, fs, y, rc)); n += 1
+            print(f"[text_fix] 총차입금 {cc} {fs} {y} {rc}: {b0 / 1e8:,.0f}억 → {b1 / 1e8:,.0f}억", flush=True)
+    con.commit()
+    return n
 
 
 @_log
@@ -222,6 +264,9 @@ def scan(d):
             v = float((m[1] or m[2]).replace(",", ""))
             if v > 5 and any(abs(v * f / x - 1) < .004 for x in rev for f in (10, 100, .1, .01)) and not any(abs(v / x - 1) < .02 for x in rev):
                 SUS["사업내용 글: 매출이 10배·100배 어긋남"].add(nm)
+        for L in (d.get("borrow_bd") or {}).values():
+            if any(_dup_bonds(b["detail"]) for b in L):
+                SUS["재무: 사채 액면과 순액이 함께 더해져 총차입금이 커졌을 수 있음"].add(nm)
         for f in ("CFS", "OFS"):
             L = K.get(f) or []; a = [r for r in L if r.get("kind") == "annual"]; q = [r for r in L if r.get("kind") == "interim"]
             if a and q and str(q[-1]["bsns_year"]) < str(a[-1]["bsns_year"]):

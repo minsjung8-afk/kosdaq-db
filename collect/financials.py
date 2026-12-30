@@ -313,6 +313,19 @@ def borrow_items(rows):
         if cur is None and _bor_kind(nm) in ("일반사채", "CB", "BW", "EB"):
             cur = "비유동"                        # 위치 판정 불가(ord 없음)한 '사채'류 — 1년 내 만기분은 '유동성사채'로 따로 공시되므로 본계정은 비유동
         out.append({"nm": nm, "amt": v, "kind": _bor_kind(nm), "cur": cur})
+    # 2026-12-30 KCC건설: 사채 액면과 순액(할인발행차금 차감)을 같은 이름으로 함께 적어 총차입금이 두 번 더해짐 → text_fix.json net_bond에 적은 회사만 액면 줄을 뺀다
+    if rows and rows[0].get("corp_code"):
+        try:
+            import sys as _sys
+            _root = str(__import__("pathlib").Path(__file__).resolve().parent.parent)
+            if _root not in _sys.path:
+                _sys.path.append(_root)
+            import text_fix as _tf
+            if rows[0]["corp_code"] in _tf.net_bond_corps():
+                x = _tf._dup_bonds([[i["nm"], i["kind"], i["cur"], i["amt"]] for i in out])
+                out = [i for n, i in enumerate(out) if n not in x]
+        except Exception as e:  # noqa
+            print("[text_fix] 사채 액면 제외 실패:", repr(e), flush=True)
     return out
 
 

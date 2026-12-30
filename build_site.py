@@ -713,7 +713,7 @@ def _borrow_bd(con, cc):
         cols = ann + ([inter[-1]] if inter and (not ann or (inter[-1][0], 1) >= (ann[-1][0], 1)) else [])
         res = []
         for y, rc, rcept in cols:
-            rows = [dict(r) for r in con.execute("SELECT sj_div, account_id, account_nm, thstrm_amount, ord FROM fin_raw WHERE corp_code=? AND fs_div=? AND bsns_year=? AND reprt_code=?", (cc, fs, y, rc))]
+            rows = [dict(r) for r in con.execute("SELECT corp_code, sj_div, account_id, account_nm, thstrm_amount, ord FROM fin_raw WHERE corp_code=? AND fs_div=? AND bsns_year=? AND reprt_code=?", (cc, fs, y, rc))]
             items = borrow_items(rows)
             if not items:
                 continue
