@@ -61,7 +61,7 @@ wrangler login                      # 브라우저로 1회 로그인
 deploy.bat                          # = python run.py site && wrangler pages deploy site --project-name kosdaq-db
 ```
 첫 배포 때 프로젝트가 없으면 wrangler가 생성 여부를 물어봄(y). URL은 `https://kosdaq-db.pages.dev`.
-접근 제한: Cloudflare 대시보드 → Zero Trust → Access → Applications → Add → Self-hosted → `kosdaq-db.pages.dev` → 정책 "Emails ending in @ibkc.co.kr"(또는 개별 이메일) → OTP. 50명까지 무료.
+접근 제한: Cloudflare 대시보드 → Zero Trust → Access → Applications → Add → Self-hosted → `kosdaq-db.pages.dev` → 정책 "Emails ending in @회사메일도메인"(또는 개별 이메일) → OTP. 50명까지 무료.
 
 ## config.json 예시
 ```json
