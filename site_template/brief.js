@@ -64,7 +64,7 @@ td,th{word-break:keep-all;overflow-wrap:break-word}
     return g + '</svg>';
   }
 
-  function ibk(d, fs) {
+  function cfm(d, fs) {
     const X = (d.ibk_fin || {})[fs]; if (!X) return '';
     const C = X.cols, B = X.base, G = X.groups, last = C.length - 1;
     const th = `<tr><th>구분</th>${C.map((c, i) => `<th class="n${i === last ? ' cur' : ''}">${E(c.label)}${c.kind !== 'annual' ? '<br><small>누적</small>' : ''}</th>`).join('')}</tr>`;
@@ -146,7 +146,7 @@ td,th{word-break:keep-all;overflow-wrap:break-word}
     const PS = [base, ...['OFS', 'CFS'].filter(f => f !== base)].map(f => ({ name: FS[f], rows: trend(f) })).filter(x => x.rows.length); if (PS.length) h += `<div style="break-inside:avoid"><h3>매출·수익 추이 <small>EBITDA = 영업이익 + 상각비</small></h3>${tblPL(PS)}</div>`;
     if (o.seg) h += `<h3>사업부문별 매출액 <small>${E(o.seg.note || '')}</small></h3><table class="sg"><tr>${o.seg.cols.map((x, i) => `<th class="${i >= (o.seg.lab || 2) ? 'n' : ''}">${E(x)}</th>`).join('')}</tr>${o.seg.rows.map(r => `<tr class="${/합계|총계/.test(r[0]) ? 't' : ''}">${r.map((x, i) => `<td class="${i >= (o.seg.lab || 2) ? 'n' : ''}">${E(x)}</td>`).join('')}</tr>`).join('')}</table>`;
     else if (prod.length) h += `<h3>주요 제품·매출비중</h3><table><tr><th>제품·부문</th><th class="n">매출비중</th><th>비고</th></tr>${prod.slice(0, 7).map(p => `<tr><td>${E(p.name)}</td><td class="n">${p.revenue_share_pct == null ? '-' : p.revenue_share_pct + '%'}</td><td>${E(p.note || '')}</td></tr>`).join('')}</table>`;
-    h += `<h2 class="pb">4. 재무 현황 <small>당사 양식</small></h2>${FL.map(f => ibk(d, f)).join('')}`;
+    h += `<h2 class="pb">4. 재무 현황 <small>당사 양식</small></h2>${FL.map(f => cfm(d, f)).join('')}`;
     const fn = (d.fin_notes || []), od = { bad: 0, warn: 1, info: 2, fact: 3, good: 4 }, SV = { bad: '위험', warn: '주의', info: '참고', good: '양호', fact: '현황' };
     if (fn.length) h += `<h3 class="pb">재무 특이사항</h3><table class="nt"><tr><th style="width:13mm">구분</th><th style="width:44mm">항목</th><th>내용</th></tr>${[...fn].sort((x, y) => od[x.sev] - od[y.sev]).slice(0, 8).map(n => `<tr><td class="sv-${n.sev}">${SV[n.sev]}</td><td>${E(n.title)}</td><td>${n.text_ofs ? '연결 ' : ''}${E(n.text)}${n.text_ofs ? '<br>별도 ' + E(n.text_ofs) : ''}</td></tr>`).join('')}</table>`;
     const bb = d.borrow_bd || {}, bf = bb[base] ? base : bb.CFS ? 'CFS' : bb.OFS ? 'OFS' : null; h += `<h2>5. 차입금 추이</h2>`;

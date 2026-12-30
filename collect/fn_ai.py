@@ -1,6 +1,6 @@
 """당사 양식 재무현황 각주 — 변동 사유 AI 판독(2026-11-19 사용자 승인 ②, 예산 FN_AI_BUDGET 기본 35달러).
 
-대상: 당사 양식(build_site._ibk_fin)에서 전년 대비 큰 변동(±30% 이면서 그룹 합계의 5% 이상)인 세부 계정 — 회사당 최대 6건.
+대상: 당사 양식(build_site._form_fin)에서 전년 대비 큰 변동(±30% 이면서 그룹 합계의 5% 이상)인 세부 계정 — 회사당 최대 6건.
 근거: 해당 기간 보고서의 주석(연간 쌍은 사업보고서, 분기 쌍은 최신 분기보고서 = notes_latest) 중 계정 관련 절만 발췌(절당 1,500자).
 규칙(할루시네이션 방지): 모델이 '사유'와 함께 주석에서 **그대로 베낀 문장(quote)**을 내야 하고, 그 문장이 발췌문에 실제로 있어야만 저장. 없으면 각주 없음.
 비용: 회사당 1콜, 입력 5~8천 토큰(Haiku 4.5 $1/M) → 약 0.7~1센트 · 3,500사 ≈ 25~35달러.
@@ -102,7 +102,7 @@ def _spent(con):
 
 
 def _changes(X):
-    """build_site._ibk_fin 결과 한 기준(fs)에서 큰 변동 항목 [(nm, a_idx, b_idx, p, c, r)] — 화면(ibkNotes)과 같은 규칙"""
+    """build_site._form_fin 결과 한 기준(fs)에서 큰 변동 항목 [(nm, a_idx, b_idx, p, c, r)] — 화면(cfmNotes)과 같은 규칙"""
     C, G = X["cols"], X["groups"]
     ann = [i for i, c in enumerate(C) if c["kind"] == "annual"]
     q = [i for i, c in enumerate(C) if c["kind"] != "annual"]
@@ -241,7 +241,7 @@ def run(con=None, limit=None, codes=None, dry=False, sample=False):
         kpi = build_site.kpi_periods(con, c)
         if not kpi:
             continue
-        ib = build_site._ibk_fin(con, cc, kpi)
+        ib = build_site._form_fin(con, cc, kpi)
         if not ib:
             continue
         fs = "CFS" if "CFS" in ib else "OFS"
