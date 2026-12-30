@@ -60,7 +60,7 @@ jobs:
             if r2get kosdaq.db.gz; then SRC="R2"
             else
               echo "::warning::최신본 복원 실패 — 일자별 백업(최신순)으로 대체"
-              for key in $(aws s3 ls "s3://$R2_BUCKET/backup/" --endpoint-url "$R2_EP" 2>/dev/null | awk '{print $4}' | sort -r | head -5); do
+              for key in $(aws s3 ls "s3://$R2_BUCKET/backup/" --endpoint-url "$R2_EP" 2>/dev/null | awk '{print $4}' | grep -E '^kosdaq-[0-9]{8}\.db\.gz$' | sort -r | head -5); do   # 이름에 시각이 붙은 10월 초기본(작은 DB)은 쓰지 않음
                 r2get "backup/$key" && { SRC="R2 backup/$key"; break; }
               done
               if [ -z "$SRC" ]; then for key in $(aws s3 ls "s3://$R2_BUCKET/weekly/" --endpoint-url "$R2_EP" 2>/dev/null | awk '{print $4}' | sort -r | head -3); do
@@ -81,8 +81,8 @@ jobs:
           # 무결성 점검 → 손상 시 .recover 복구 → 그래도 실패면 R2 일자별 백업(최신순) → 아티팩트 순으로 대체
           if [ -f kosdaq.db ] && ! python dbcheck.py recover kosdaq.db; then
             echo "::warning::복원 DB 손상 — 백업으로 대체 시도"; rm -f kosdaq.db
-            for key in $(aws s3 ls "s3://$R2_BUCKET/backup/" --endpoint-url "$R2_EP" 2>/dev/null | awk '{print $4}' | sort -r); do
-              aws s3 cp "s3://$R2_BUCKET/backup/$key" kosdaq.db.gz --endpoint-url "$R2_EP" --only-show-errors && gunzip -f kosdaq.db.gz
+            for key in $(for p in backup weekly; do aws s3 ls "s3://$R2_BUCKET/$p/" --endpoint-url "$R2_EP" 2>/dev/null | awk '{print $4}' | grep -E '^kosdaq-[0-9]{8}\.db\.gz$' | sort -r | sed "s#^#$p/#"; done); do   # 일별 → 주간(최신순)
+              aws s3 cp "s3://$R2_BUCKET/$key" kosdaq.db.gz --endpoint-url "$R2_EP" --only-show-errors && gunzip -f kosdaq.db.gz
               if python dbcheck.py recover kosdaq.db; then echo "백업 사용: $key"; break; else rm -f kosdaq.db; fi
             done
             if [ ! -f kosdaq.db ]; then
@@ -140,7 +140,7 @@ jobs:
           else
             echo "::error::DB 무결성 실패 — 이번 실행 결과는 업로드하지 않음(이전 본 유지)"; echo "DB_OK=0" >> $GITHUB_ENV
           fi
-      - name: keep db (R2)           # 최신본 kosdaq.db.gz + 일자별 백업(backup/, 14일 보관). R2 미설정 시 아티팩트로 대체
+      - name: keep db (R2)           # 최신본 kosdaq.db.gz + 일별 백업 3개(backup/) + 주간 백업 2개(weekly/). R2 미설정 시 아티팩트로 대체
         if: always() && github.event.inputs.job != 'unlisted' && env.DB_OK == '1'
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -157,20 +157,17 @@ jobs:
           # 최신본은 3회 재시도 후에도 실패하면 실패(DB 보관이 핵심), 일자별·주간 백업은 3회 재시도 후 경고만 남기고 계속
           r2put() { for i in 1 2 3; do aws s3 cp kosdaq.db.gz "s3://$R2_BUCKET/$1" --endpoint-url "$R2_EP" --only-show-errors && return 0; echo "R2 업로드 실패($i/3): $1 — 15초 후 재시도"; sleep 15; done; return 1; }
           r2put kosdaq.db.gz || { echo "::error::최신본 R2 업로드 3회 실패"; exit 1; }
-          D=$(TZ=Asia/Seoul date +%Y%m%d)                      # 하루 1개(같은 날은 덮어씀) × 14일 보관 → 용량 상한 ≈ 14 × DB 크기
+          # 2026-12-30 보관 개수: 최신본 1 + 일별 3 + 주간 2 = 6개(R2 무료 10GB 안, 6 × 1.4GB ≈ 8.3GB). 날짜가 아니라 개수로 남겨서, 며칠 쉬었다 돌아도 백업이 한꺼번에 지워지지 않음.
+          # 새 백업을 올리기 전에 자리를 비워 개수가 6개를 넘지 않게 함(최신본 업로드가 성공한 뒤에만 여기까지 옴). 이름이 kosdaq-YYYYMMDD.db.gz인 파일만 다룸
+          keep() { aws s3 ls "s3://$R2_BUCKET/$1/" --endpoint-url "$R2_EP" | awk '{print $4}' | grep -E '^kosdaq-[0-9]{8}\.db\.gz$' | grep -vF "$3" | sort -r | tail -n +$(($2 + 1)) | while read f; do aws s3 rm "s3://$R2_BUCKET/$1/$f" --endpoint-url "$R2_EP"; done || true; }   # keep 폴더 남길개수 이번에올릴파일
+          D=$(TZ=Asia/Seoul date +%Y%m%d)                      # 하루 1개(같은 날은 덮어씀): 오늘 것 + 그 전 2개
+          keep backup 2 "kosdaq-$D.db.gz"
           r2put "backup/kosdaq-$D.db.gz" || echo "::warning::일자별 백업(backup/kosdaq-$D.db.gz) 3회 실패 — 최신본은 저장됨, 계속 진행"
-          CUT=$(TZ=Asia/Seoul date -d '14 days ago' +%Y%m%d)
-          aws s3 ls "s3://$R2_BUCKET/backup/" --endpoint-url "$R2_EP" | awk '{print $4}' | while read f; do
-            d=$(echo "$f" | sed -nE 's/^kosdaq-([0-9]{8})\.db\.gz$/\1/p'); if [ -n "$d" ] && [ "$d" -lt "$CUT" ]; then aws s3 rm "s3://$R2_BUCKET/backup/$f" --endpoint-url "$R2_EP"; fi
-          done || true
-          # 주간 백업(2026-10-23 추가): 이번 주 월요일 날짜로 weekly/ 에 1개(주 첫 실행 때만 기록, 그 주엔 덮어쓰지 않음) × 8주 보관 → 일자별 14일 백업으로 못 돌아가는 오래된 오염도 복구 가능
+          # 주간 백업(2026-10-23 추가): 이번 주 월요일 날짜로 weekly/ 에 1개(주 첫 실행 때만 기록, 그 주엔 덮어쓰지 않음): 이번 주 것 + 지난주 것 → 일별 3개로 못 돌아가는 오염도 1~2주 전으로 복구 가능
           MON=$(TZ=Asia/Seoul date -d "$D -$(( $(TZ=Asia/Seoul date -d "$D" +%u) - 1 )) days" +%Y%m%d)
           if ! aws s3 ls "s3://$R2_BUCKET/weekly/kosdaq-$MON.db.gz" --endpoint-url "$R2_EP" >/dev/null 2>&1; then
+            keep weekly 1 "kosdaq-$MON.db.gz"
             r2put "weekly/kosdaq-$MON.db.gz" && echo "주간 백업 기록: weekly/kosdaq-$MON.db.gz" || echo "::warning::주간 백업 3회 실패 — 계속 진행"
-            WCUT=$(TZ=Asia/Seoul date -d '56 days ago' +%Y%m%d)
-            aws s3 ls "s3://$R2_BUCKET/weekly/" --endpoint-url "$R2_EP" | awk '{print $4}' | while read f; do
-              d=$(echo "$f" | sed -nE 's/^kosdaq-([0-9]{8})\.db\.gz$/\1/p'); if [ -n "$d" ] && [ "$d" -lt "$WCUT" ]; then aws s3 rm "s3://$R2_BUCKET/weekly/$f" --endpoint-url "$R2_EP"; fi
-            done || true
           fi
           echo "R2 저장 완료: kosdaq.db.gz, backup/kosdaq-$D.db.gz"; echo "R2=1" >> $GITHUB_ENV
       - name: keep db artifact (R2 미설정 시 대체)
