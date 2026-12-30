@@ -1,0 +1,23 @@
+name: detail-src
+# 상세자료용 공시 원문만 받는 작업 — detail-src 브랜치에 올릴 때만 실행. DB 복원·R2·사이트 빌드·배포 없음
+on:
+  push:
+    branches: [detail-src]
+    paths: ["tools/detail_src*", ".github/workflows/detail-src.yml"]
+permissions: { contents: read }
+jobs:
+  src:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: fetch
+        env:
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+          MAX_CALLS: "90"
+        run: python tools/detail_src.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: detail-src, path: src, retention-days: 5, if-no-files-found: ignore }
