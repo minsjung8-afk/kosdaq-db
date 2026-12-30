@@ -2,6 +2,9 @@
 (function(){
   var M=window.META,$=function(i){return document.getElementById(i)},d=function(s){return String(s||'').replace(/-/g,'.')};
   $('prt').onclick=function(){window.print()};
+  /* 좁은 화면에서 표가 오른쪽으로 넘치면 그 표만 칸 안 줄바꿈을 허용 */
+  function fit(){var w=document.documentElement.clientWidth;[].forEach.call(document.querySelectorAll('table'),function(t){t.classList.remove('fit');if(t.getBoundingClientRect().right>w+1)t.classList.add('fit')})}
+  fit();window.addEventListener('resize',fit);
   /* HTML 저장: save.js(요약자료 창과 같이 씀) */
   var sv=$('sav');if(sv){var sc=document.createElement('script');sc.src='save.js';document.head.appendChild(sc);sv.onclick=function(){if(window.saveDoc)saveDoc(sv,{name:M.name,kind:'상세자료',code:M.code,drop:'nav'})}}
   fetch('../data/c/'+M.code+'.json').then(function(r){return r.json()}).then(function(D){var L=[],c=D.rating_cur||{},st=D.rating_status,n=D.notes_raw||{},S=D.stale||{};
