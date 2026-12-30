@@ -611,6 +611,7 @@ def main():
         xcs = [c for c in ccs if c in _xb_ok and c not in _short]
         print(f"[catchup] XBRL 단계 대상 {len(xcs)}사 / 전체 {len(ccs)}사 (감사보고서-only 비상장 {len(ccs) - len(xcs)}사 제외)", flush=True)
         steps = [("periodic", lambda: __import__("periodic_new").process(con)),
+                 ("periodic_gap", lambda: __import__("periodic_new").gaps(con, daily=True)),   # 2026-12-30 포스코인터내셔널 3Q 미반영: 매일 밤 DART 정기보고서 목록과 우리 재무·주석을 거꾸로 대조(목록 약 45콜)
                  ("mezz", lambda: mezz.run(xcs, new_only=True, budget_sec=_budget(50 * 60))),   # 2026-11-30: 50분 예산 — v6 승격 후 사흘 연속 mezz에서 200분 소진·뒤 단계 미실행
                  ("biz", lambda: business.run((lambda _d, _a: [c for c in ccs if c not in _d and c not in _a])(done("business"), audit_only(con)), a.year - 1)),   # 감사보고서만 내는 비상장사는 사업보고서가 없어 매일 헛조회 → 제외(2026-10-25)
                  ("summarize", lambda: (__import__("summarize").run_all(None, model="haiku55", force=False),

@@ -216,11 +216,16 @@ def process(con=None, limit=None, days=None, light=False, workers=4):
     return n_ok
 
 
-def gaps(con, days=75, fix=True):
+def gaps(con, days=75, fix=True, daily=False):
     """2026-12-30 사용자 '포스코인터 왜 자료가 2분기 기준인가?' — DART 정기공시 목록과 우리 재무(fin_kpi)를 직접 대조해 빠진 보고서를 찾음.
     큐(periodic_new) 상태가 '반영'이어도 실제 재무가 없으면 빠진 것으로 보고 다시 대기로 돌려 반영"""
     from collections import Counter
-    _ensure(con); comp = {r[0]: (r[1], r[2]) for r in con.execute("SELECT corp_code, acc_mt, corp_name FROM company")}
+    _ensure(con)
+    try:
+        con.execute("ALTER TABLE periodic_new ADD COLUMN notes_at TEXT")
+    except Exception:  # noqa
+        pass
+    comp = {r[0]: (r[1], r[2]) for r in con.execute("SELECT corp_code, acc_mt, corp_name FROM company")}
     Q0 = {r[0]: r[1:] for r in con.execute("SELECT rcept_no, status, tries, rcept_dt, done_at FROM periodic_new")}; L = {}
     for k in range(0, days, 30):                          # 목록 API는 회사 지정이 없으면 3개월까지 — 30일씩
         e = date.today() - timedelta(days=k); b = date.today() - timedelta(days=min(days, k + 30) - 1); page = 1
@@ -236,7 +241,9 @@ def gaps(con, days=75, fix=True):
                 break
             page += 1
     have = {tuple(r) for r in con.execute("SELECT DISTINCT corp_code, bsns_year, reprt_code FROM fin_kpi WHERE total_assets IS NOT NULL")}
-    nt = {r[0]: str(r[1] or "") for r in con.execute("SELECT corp_code, rcept_no FROM notes_latest")}
+    import re
+    per_of = lambda n: (re.search(r"\((\d{4}\.\d{2})\)", n or "") or [None, "0000.00"])[1]
+    nt = {r[0]: (per_of(r[1]), r[1]) for r in con.execute("SELECT corp_code, report_nm FROM notes_latest")}      # 접수번호가 아니라 보고 기간으로 비교 — 지난 보고서의 정정본이 뒤늦게 나오면 접수번호는 더 크다(삼성증권·피델릭스)
     miss = {k: v for k, v in L.items() if k not in have}; C = Counter(); per = Counter((k[1], k[2]) for k in miss)
     for (cc, y, rc), (rn, dt, nm) in sorted(miss.items(), key=lambda x: x[1][1]):
         q = Q0.get(rn); w = "목록에서 놓침(큐에 없음)" if not q else f"큐 {q[0]}"; C[w] += 1
@@ -244,9 +251,15 @@ def gaps(con, days=75, fix=True):
         if fix:
             con.execute("INSERT OR IGNORE INTO periodic_new (corp_code, rcept_no, rcept_dt, report_nm, bsns_year, reprt_code, status) VALUES (?,?,?,?,?,?,'대기')", (cc, rn, dt, nm, y, rc))
             con.execute("UPDATE periodic_new SET status='대기', rcept_dt=? WHERE rcept_no=?", (dt, rn))
-    old = [k for k, v in L.items() if k in have and nt.get(k[0], "") < v[0] and k[2] != "11011"]
+    if daily and date.today().weekday():                  # 재무 API에 계속 없는 보고서(3회 이상 시도)는 매일이 아니라 월요일에만 다시
+        miss = {k: v for k, v in miss.items() if not (Q0.get(v[0]) and Q0[v[0]][0] == "대기" and (Q0[v[0]][1] or 0) >= 3)}
+    top = {}
+    for k, v in L.items():
+        if per_of(v[2]) > per_of(top.get(k[0], ((), ("", "", "")))[1][2]):
+            top[k[0]] = (k, v)
+    old = [k for k, v in top.values() if (k in have or k in miss) and nt.get(k[0], ("0000.00",))[0] < per_of(v[2])]
     print(f"[분기누락] DART 정기보고서 {len(L)}건 중 재무 없음 {len(miss)}건 {dict(C)} · 기간별 {dict(per)} · 재무는 있는데 주석이 옛 보고서 {len(old)}건: {', '.join(comp[k[0]][1] for k in old[:60])}", flush=True)
-    for nm in ("포스코인터내셔널",):
+    for nm in ("포스코인터내셔널", "한화에어로스페이스", "한국금융지주", "대한항공", "삼성증권") if not daily else ():
         for r in con.execute("SELECT p.rcept_no, p.rcept_dt, p.report_nm, p.status, p.tries, p.done_at FROM periodic_new p JOIN company c USING(corp_code) WHERE c.corp_name=? ORDER BY 1 DESC LIMIT 4", (nm,)):
             print(f"[분기누락] {nm} 큐 {tuple(r)}", flush=True)
         for r in con.execute("SELECT job, status, msg, at FROM fetch_log l JOIN company c USING(corp_code) WHERE c.corp_name=? ORDER BY at DESC LIMIT 12", (nm,)):
@@ -271,9 +284,17 @@ def gaps(con, days=75, fix=True):
             con.execute("DELETE FROM quarters_done WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND status='empty'", (cc, y, rc))
             build_kpi(con, cc, y, rc); build_kpi(con, cc, str(int(y) - 1), rc)
             con.execute("UPDATE periodic_new SET status='반영', done_at=?, notes_at=NULL WHERE rcept_no=?", (now(), rn)); ok.append(comp[cc][1])
+        else:
+            con.execute("UPDATE periodic_new SET tries=COALESCE(tries,0)+1 WHERE rcept_no=?", (rn,))
         con.commit()
     print(f"[분기누락] 재무 반영 {len(ok)}건: {', '.join(ok)}", flush=True)
-    process(con)                                          # 원문만 있는 보고서·주석 갱신까지
+    if old and not common.QUOTA_HIT:
+        import business
+        business.run_notes(con, sorted({k[0] for k in old}))
+        left = [comp[k[0]][1] for k in old if (per_of((con.execute("SELECT report_nm FROM notes_latest WHERE corp_code=?", (k[0],)).fetchone() or [""])[0])) < per_of(L[k][2])]
+        print(f"[분기누락] 주석 갱신 {len(old) - len(left)}건 · 남음 {len(left)}건 {', '.join(left[:40])}", flush=True)
+    if not daily:
+        process(con)                                      # 원문만 있는 보고서까지
 
 
 if __name__ == "__main__":
