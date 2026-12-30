@@ -720,10 +720,10 @@ def main():
         if not a.codes:                       # 2026-12-24: 정합성 정리가 아직 안 돌았으면 먼저(1회, 약 25분) — 그만큼 보강 시간을 줄임
             _fx = not con.execute("SELECT name FROM sqlite_master WHERE name='da_fix_done'").fetchone() or not con.execute("SELECT 1 FROM da_fix_done WHERE name='1224'").fetchone()
             notes_v2.fix_1224(con)
+        if not a.codes:                       # 2026-12-30: 현금흐름 조정 표 재조사를 매일 이어서 — 일반 보강보다 먼저(12-30 실측: 뒤에 두니 보강이 DART 한도를 다 써 0건 처리). 끝나면 대상 0건으로 바로 지나감
+            __import__("da_guard").cf_apply(con, limit=1200, sec=45 * 60)
         notes_v2.backfill(con, limit=a.limit, codes=set(ccs) if a.codes else None,
-                          budget_sec=None if a.codes else (100 if _fx else 135) * 60)   # 2026-12-23: 매일 10:20 정기 실행 — 워크플로 240분 제한·다른 정기 작업과 겹치지 않게 150분
-        if not a.codes:                       # 2026-12-30: 현금흐름 조정 표 재조사를 매일 이어서(끝나면 대상 0건으로 바로 지나감)
-            __import__("da_guard").cf_apply(con, limit=2500, sec=45 * 60)
+                          budget_sec=None if a.codes else (70 if _fx else 95) * 60)   # 2026-12-23: 매일 10:20 정기 실행 — 워크플로 240분 제한·다른 정기 작업과 겹치지 않게 150분
     if a.job == "rawdump" and a.type == "정기반영":   # 2026-12-02 DB캐피탈 3분기 미반영 진단: 회사별 정기보고서 반영 큐 상태와 fin_raw 보유 기간
         for cc, sc in pairs:
             nm = con.execute("SELECT corp_name FROM company WHERE corp_code=?", (cc,)).fetchone()
