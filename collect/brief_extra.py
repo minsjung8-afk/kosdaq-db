@@ -45,13 +45,15 @@ NOURL = "(COALESCE(c.hm_url,'') NOT LIKE '%_.__%' OR c.hm_url LIKE '%,%' OR c.hm
 
 def _latin(n):
     """회사명 앞의 한글로 적은 알파벳 두 글자 이상을 영문으로: 에이치디현대 → hd현대"""
-    ks = sorted(_LT, key=len, reverse=True); i, o = 0, ""
+    ks = sorted(_LT, key=len, reverse=True); i, o, V = 0, "", set()
     while True:
         k = next((k for k in ks if n.startswith(k, i)), None)
         if not k:
             break
         o += _LT[k]; i += len(k)
-    return o + n[i:] if len(o) >= 2 else n
+        if len(o) >= 2:
+            V.add(o + n[i:])                                # 어디까지가 알파벳인지 모르므로 길이별로 모두(엘에스오토모티브 → ls오토모티브)
+    return V
 
 
 def find_home(con, usd=5.0, top=150):
@@ -178,7 +180,7 @@ def _photo_one(cl, model, nm, ind, url, prod=("", set(), 0), js=False, chk=None)
         return None, f"수집 거부({d.get('why') or 'robots'})", 0, 0
     if chk:                                                # 찾아낸 주소(chk=(회사명, 사업자번호)): 그 화면에 회사 이름이나 사업자번호가 있어야 그 회사 홈페이지로 인정
         tx = re.sub(r"[\s\-·.,()]", "", d.get("text") or "").lower(); n0 = re.sub(r"\(주\)|㈜|주식회사|유한회사|유한책임회사|\(.*?\)|[\s\-·.,&]", "", chk[0]).lower(); bz = re.sub(r"\D", "", chk[1] or "")
-        nn = {n0, _latin(n0)}                               # '에스케이어드밴스드' = 'SK어드밴스드'
+        nn = {n0} | _latin(n0)                               # '에스케이어드밴스드' = 'SK어드밴스드'
         if not ((len(bz) == 10 and bz in tx) or any(len(x) >= 3 and x in tx.replace("&", "") for x in nn)):
             return None, "찾은 주소가 그 회사인지 확인 안 됨", 0, 0
     cand, seen = [], set()
