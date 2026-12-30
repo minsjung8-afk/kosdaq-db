@@ -10,6 +10,7 @@
 <meta name="apple-mobile-web-app-title" content="심사DB"><meta name="apple-mobile-web-app-status-bar-style" content="black">
 <link rel="apple-touch-icon" href="apple-touch-icon.png"><link rel="icon" href="icon-192.png">
 <script src="lib/lightweight-charts.standalone.production.js"></script>
+<script src="detail.js"></script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
 <style>
 /* 디자인: 사전협의 체크리스트·검토내역 트래커와 동일 계열 — 네이비 7색 팔레트 + 골드 포인트, Pretendard */
@@ -668,7 +669,7 @@ async function open(code){
   const flagStrip=fl.length?`<div class="flags">${fl.map(([n,l,t])=>`<span class="flag ${l}" title="${esc(t)}">${esc(n)}${t?` <small>${esc(t)}</small>`:''}</span>`).join('')}</div>`:`<div class="flags"><span class="flag ok">경고 플래그 없음</span></div>`;
   W.seen(code);
   let h=`<h2>${esc(c.corp_name)}<button type="button" class="wst big${W.has(code)?' on':''}" data-w="${code}" title="관심기업 등록/해제 (이 브라우저에 저장)">★</button>${c.delisted_dt?'<span class="dl" style="font-size:12px;vertical-align:middle">상장폐지</span>':''}${rtBadge}</h2><div class="sub-title">${c.market==='UNLISTED'?'비상장 · DART '+esc(c.corp_code):c.stock_code+' · '+esc(c.market)}${c.sect_tp?' '+esc(c.sect_tp):''} · ${esc(c.sector_krx||'')} (KSIC ${esc(c.induty_code||'-')})${c.corp_name_full&&c.corp_name_full!==c.corp_name?' · '+esc(c.corp_name_full):''}</div>`;
-  h+=`<div class="xbar" id="xbar"><button type="button" data-x="brief" title="회사 개요·주주·사업·재무(당사 양식)·차입금·메자닌·우발채무를 A4 요약자료로 새 창에 표시 — 거기서 인쇄 또는 PDF 저장">📄 요약자료</button><button type="button" data-x="print" title="브라우저 인쇄 — 접힌 섹션을 모두 펼쳐 인쇄">🖨 인쇄</button><button type="button" data-x="html" title="단일 HTML 파일로 저장 — 외부 폰트·스크립트 없이 오프라인 PC에서 바로 열림, 표가 페이지에서 끊기지 않음">💾 HTML 저장</button><button type="button" data-x="focus" title="제목 헤더·수록회사 띠·좌측 목록을 숨기고 본문만 창 전체로 보기(다시 누르거나 우측 상단 ✕ 또는 ESC로 해제)">${document.body.classList.contains('focus')?'⛶ 전체보기 해제':'⛶ 전체보기'}</button></div>`;   // 2026-11-18 사용자: 개별 업체 화면 내려받기(pdf·word)·인쇄
+  h+=`<div class="xbar" id="xbar"><button type="button" data-x="brief" title="회사 개요·주주·사업·재무(당사 양식)·차입금·메자닌·우발채무를 A4 요약자료로 새 창에 표시 — 거기서 인쇄 또는 PDF 저장">📄 요약자료</button>${window.detailBtn?detailBtn(code):''}<button type="button" data-x="print" title="브라우저 인쇄 — 접힌 섹션을 모두 펼쳐 인쇄">🖨 인쇄</button><button type="button" data-x="html" title="단일 HTML 파일로 저장 — 외부 폰트·스크립트 없이 오프라인 PC에서 바로 열림, 표가 페이지에서 끊기지 않음">💾 HTML 저장</button><button type="button" data-x="focus" title="제목 헤더·수록회사 띠·좌측 목록을 숨기고 본문만 창 전체로 보기(다시 누르거나 우측 상단 ✕ 또는 ESC로 해제)">${document.body.classList.contains('focus')?'⛶ 전체보기 해제':'⛶ 전체보기'}</button></div>`;   // 2026-11-18 사용자: 개별 업체 화면 내려받기(pdf·word)·인쇄
   h+=flagStrip;
   { const S=d.stale; if(S&&(S.fin||S.notes)){ const dt=String(S.rcept_dt||'').replace(/^(\d{4})(\d{2})(\d{2})$/,'$1-$2-$3');
     h+=`<div class="src" style="margin:6px 0 10px;padding:8px 12px;border:1px solid var(--bad);color:var(--fg);background:var(--panel)"><b style="color:var(--bad)">최신 보고서 반영 전</b> · DART에 <b>${esc(S.report_nm||'')}</b>${dt?` (${dt} 접수)`:''}가 있습니다${S.rcept_no?` <a href="https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${esc(S.rcept_no)}" target="_blank" rel="noopener">원문</a>`:''}. 이 화면의 ${S.fin?'<b>재무·주석</b>':'<b>주석(차입금·우발채무)</b>'}은 그 이전 보고서 기준입니다. 매일 밤 자동으로 다시 받습니다.</div>`; } }

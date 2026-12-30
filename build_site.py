@@ -1684,9 +1684,11 @@ def build():
     (SITE / "data" / "c").mkdir(parents=True)
     shutil.copy(TEMPLATE, SITE / "index.html")
     shutil.copytree(TEMPLATE.parent / "lib", SITE / "lib")          # 차트 라이브러리(Lightweight Charts, Apache-2.0)
-    for fn in ("intro.mp4", "intro.jpg", "brief.js"):                                  # 첫 화면 소개 영상(2026-11-18)
+    for fn in ("intro.mp4", "intro.jpg", "brief.js", "detail.js"):                                  # 첫 화면 소개 영상(2026-11-18)
         if (TEMPLATE.parent / fn).exists():
             shutil.copy(TEMPLATE.parent / fn, SITE / fn)
+    if (TEMPLATE.parent / "detail").is_dir():                              # 회사별 상세자료(2026-12-30): 저장소에 있는 파일을 그대로 복사 → 매일 배포에도 남음
+        shutil.copytree(TEMPLATE.parent / "detail", SITE / "detail")
     if (TEMPLATE.parent / "intro").is_dir():                               # 첫 화면 소개 슬라이드(HTML, 2026-11-18 — 영상 대체)
         shutil.copytree(TEMPLATE.parent / "intro", SITE / "intro")
     for fn in ("manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png"):   # PWA(2026-10-29, 앱 이름 '심사DB')
