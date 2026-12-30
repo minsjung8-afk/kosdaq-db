@@ -382,6 +382,10 @@ def kpi_periods(con, c):
     for fs in ("CFS", "OFS"):
         latest = q(con, "SELECT * FROM fin_kpi WHERE corp_code=? AND fs_div=? AND reprt_code!='11011' ORDER BY bsns_year DESC, CASE reprt_code WHEN '11014' THEN 3 WHEN '11012' THEN 2 ELSE 1 END DESC LIMIT 1", cc, fs)   # 3Q>반기>1Q (코드 순서와 다름)
         # 분기·반기 재무가 없는 회사(감사보고서만 있는 비상장사 등)는 최근 감사보고서 연도 포함 3개년(2026-10-26), 그 외 연간 2개년 + 최근 분기
+        if latest and cc in __import__("text_fix").cfg()["drop"]:   # 2026-12-30 연간 감사보고서보다 오래된 분기(디엘건설 2024.09)는 최신으로 쓰지 않음 — text_fix.json에 적은 회사만
+            y = q(con, "SELECT MAX(bsns_year) y FROM fin_kpi WHERE corp_code=? AND fs_div=? AND reprt_code='11011'", cc, fs)[0]["y"]
+            if y and str(latest[0]["bsns_year"]) < str(y):
+                latest = []
         ann = q(con, "SELECT * FROM fin_kpi WHERE corp_code=? AND fs_div=? AND reprt_code='11011' ORDER BY bsns_year DESC LIMIT ?", cc, fs, 2 if latest else 3)
         ann = sorted(ann, key=lambda r: r["bsns_year"])
         rows = []
@@ -1700,6 +1704,8 @@ def build():
         shutil.copy(src, fdir / src.name.replace("fn_api_", ""))
     (SITE / "_headers").write_text("/*\n  Cache-Control: no-cache\n", encoding="utf-8")   # 매 요청 ETag 재검증 → 배포 즉시 반영
 
+    import text_fix as _tf
+    _safe(lambda: _tf.apply_db(con))           # AI 글 원본(DB) 고침 — 회사 화면·요약자료·검색이 같은 글을 읽음
     global IND_STATS
     IND_STATS = _industry_stats(con)
     global UNIT_FIX
@@ -1723,6 +1729,7 @@ def build():
         except Exception:  # noqa
             pass
         d = company_detail(con, c)
+        _safe(lambda: _tf.pre(d))              # 요약자료 사실 오류 바로잡기(2026-12-30, text_fix.json)
         try:                                   # 재무 특이사항(규칙 기반) + 반기·분기 순차입금/EBITDA LTM 보정(2026-10-28)
             import fin_notes
             fin_notes.fix_ltm(d["kpi"])
@@ -1739,6 +1746,7 @@ def build():
                 UNIT_FIX.append((c["corp_name"], _uf))
         except Exception as e:  # noqa
             print(f"[site] 단위 검증 실패 {c.get('corp_name')}: {e}")
+        _safe(lambda: (_tf.post(d), _tf.scan(d)))
         _rows = d["kpi"].get("CFS") or d["kpi"].get("OFS") or [{}]
         k = next((r for r in reversed(_rows) if r.get("kind") == "annual"), _rows[-1])   # 검색 인덱스는 최근 연간 기준
         ps = d["price_summary"] or {}
@@ -1757,6 +1765,7 @@ def build():
                       "pbr": (d["valuation"] or {}).get("pbr"), "l5": _ltm_op5(d.get("quarters")),   # 2026-11-20 사용자 '쿠쿠홈시스·매일유업형 스크리닝': PBR + 최근 5분기 LTM 영업이익(억) — 목록 화면 스크리닝 필터용
                       "red": sum(1 for f in d["flags"] if f[1] == "red"), "amber": sum(1 for f in d["flags"] if f[1] == "amber"),
                       "lr": _lr_compact(d.get("listing_risk"))})   # 2026-11-19 상장유지 위험 뱃지: m 관리종목 · r 실질심사(상태) · c 환기 · w 위험/주의
+    _safe(_tf.report)
     meta = {"built_at": con.execute("SELECT datetime('now','localtime')").fetchone()[0], "count": len(index),
             "price_asof": max((r["asof"] for r in q(con, "SELECT asof FROM price_summary")), default=None)}
     meta.update(_site_meta(con, index))

@@ -415,7 +415,7 @@ const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&g
 function notesSec(sec,KW){
   const body=sec.blocks?sec.blocks.map(b=>{
     if(b.p) return `<div style="font-size:12px;line-height:1.6;white-space:pre-wrap;margin:4px 0">${esc(b.p).replace(KW,'<mark style="background:#fff1c2;padding:0 1px">$1</mark>')}</div>`;
-    const rows=b.tbl.rows, u=b.tbl.unit; const un=u===1e3?'천원':u===1e6?'백만원':u===1e8?'억원':u===1e9?'십억원':u===1e4?'만원':'원';
+    const rows=b.tbl.rows, u=b.tbl.unit; const un=u===1e3?'천원':u===1e6?'백만원':u===1e8?'억원':u===1e9?'십억원':u===1e4?'만원':typeof u==='string'?u:'원';
     const isNum=c=>/^[(\-△▲]?[\d,]+(\.\d+)?\)?$/.test((c||'').replace(/\s/g,''));
     return `<div class="src" style="margin:4px 0 2px">단위 ${un}</div><div class="twrap" style="margin:0 0 8px"><table style="font-size:11.5px"><tr>${rows[0].map(c=>`<th>${esc(c)}</th>`).join('')}</tr>${rows.slice(1).map(r=>`<tr>${r.map((c,i)=>`<td${isNum(c)?' class="n"':''} style="${i===0?'font-weight:600;color:var(--navy2);white-space:nowrap':''}">${esc(c)}</td>`).join('')}</tr>`).join('')}</table></div>`;
   }).join(''):`<div style="font-size:12px;line-height:1.6;white-space:pre-wrap">${esc(sec.b||'').replace(KW,'<mark style="background:#fff1c2;padding:0 1px">$1</mark>')}</div>`;
@@ -806,7 +806,7 @@ async function open(code){
    window.__qsel=(v)=>{const el=document.getElementById('qblk'); if(el){el.innerHTML=qBlock(v); fitTables(); window.__qend&&window.__qend();}};
    h+=`<div id="qblk">${qBlock(fs0)}</div>`;}
   const sh=d.shareholders||{};
-  if((sh.top||[]).length){ h+=`<div class="src" style="margin-top:12px">주요 주주 (${sh.year} 사업보고서 기준, 지분율 상위 5명 · 최대주주측 ${sh.n}명)</div>
+  if((sh.top||[]).length){ h+=`<div class="src" style="margin-top:12px">주요 주주 (${sh.src||sh.year+' 사업보고서'} 기준, 지분율 상위 5명 · 최대주주측 ${sh.n}명)</div>
     <div class="twrap"><table><tr><th>주주</th><th>구분</th><th class="n">주식수</th><th class="n">지분율</th></tr>${sh.top.map(r=>`<tr><td>${esc(r.nm)}</td><td>${r.ins?esc(r.relate):`<span class="pill">${esc(r.relate)}</span>`}</td><td class="n">${num(r.co)}</td><td class="n">${pct(r.rt)}</td></tr>`).join('')}
     <tr style="font-weight:600;background:var(--bg)"><td>최대주주 및 특수관계인 합계</td><td></td><td class="n">${num(sh.total&&sh.total.co)}</td><td class="n">${pct(sh.total&&sh.total.rt)}</td></tr>
     ${d.minor?`<tr><td>소액주주 (${num(d.minor.shrholdr_co)}명)</td><td></td><td class="n">${num(d.minor.hold_stock_co)}</td><td class="n">${pct(d.minor.hold_stock_rate)}</td></tr>`:''}</table></div>`; }
