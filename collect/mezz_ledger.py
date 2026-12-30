@@ -450,6 +450,24 @@ def reconcile(row, evs, today):
     snap = [e for e in done if e.get("remaining") is not None]
     flows = [e for e in done if e["act"] != "잔액"]
     sign = lambda e: (1 if e["act"] == "매도" else -1) * (e.get("amount") or 0)
+    if base is None:                                       # 보고서에 잔액이 없는 사채: 기준일 앞 공시에 적힌 잔액이 있으면 거기서부터 이어 계산
+        ps = [e for e in sorted((e for e in past if e["eff_dt"] <= bd), key=key) if e.get("remaining") is not None]
+        if ps:
+            base = max(ps[-1]["remaining"] + sum(sign(e) for e in past if ps[-1]["eff_dt"] < e["eff_dt"] <= bd and e["act"] != "잔액" and e not in warr), 0.0)
+            out["cur"], out["ref"] = base, ps[-1]["rcept_no"]
+            out["note"] = f"{ps[-1]['eff_dt']} 공시 잔액에서 이어 계산(정기보고서에는 금액 없음)"
+    raw, run, fixed = flows, base, []                      # 취득 공시의 금액 칸이 실제 줄어든 금액보다 큰 경우를 바로잡음: 보고서가 그 취득까지 이미 반영했거나(루닛 10/2), 금액 칸에 발행총액을 적은 경우(퀀텀레일 80억 → 실제 10억)
+    for e in flows:
+        a, r = e.get("amount"), e.get("remaining")
+        gross = r is not None and a is not None and run is not None and face >= SMALL and a + r > face * 1.001 and run - r < SMALL   # '취득 후 잔액'에 되산 금액을 빼지 않고 적은 공시(아이엘 7회: 90억 중 45억을 사고 잔액 90억) → 금액을 믿음
+        if e["doc"] in ("취득", "취득결정") and r is not None and a is not None and run is not None and not gross:
+            if run >= r - SMALL and a > run - r + SMALL and (base or 0) >= SMALL:
+                e = {**e, "amount": max(run - r, 0.0)}
+            run = r
+        elif run is not None:
+            run = max(run + sign(e), 0.0)
+        fixed.append(e)
+    flows = fixed
     for e in flows:                                        # 기준일 뒤 변동을 성격별로: 취득·상환(현금 유출) / 전환·교환(자본 증가 또는 보유주식 인도) / 재매각(현금 유입)
         k = "sold" if e["act"] == "매도" else "conv" if e["act"] in ("전환", "교환", "행사") else "acq"
         out["flow"][k] = out["flow"].get(k, 0) + sign(e)
@@ -476,9 +494,15 @@ def reconcile(row, evs, today):
         gap = base - cur + sum(sign(e) for e in flows)
         if flows and gap > max(SMALL * 10, base * 0.01) and all(e.get("amount") is not None for e in flows):
             out["note"] = f"보고서와의 차이 중 {gap / 1e8:,.1f}억은 이 공시들로 설명되지 않음(기준일 전 취득·전환이 보고서에 빠졌을 가능성)"
+    keep = False
     if snap and base is not None and cur > base + max(SMALL, base * 0.001) and not sold:
-        out["note"] = f"공시 잔액 {cur / 1e8:,.1f}억이 보고서 잔액보다 큼 — 보고서 잔액 사용"   # 보고서가 더 늦은 날 기준이거나 자기 보유분을 뺀 경우
-        cur = base; src = [x for x in src if x != snap[-1]["rcept_no"]]
+        if base < SMALL or snap[-1]["remaining"] > (face or 9e99) * 1.001:   # 보고서 표에는 잔액이 없다고 적혔는데(또는 표의 단위가 틀렸는데) 뒤 공시에 잔액이 남아 있음 → 공시 잔액을 씀(한국화장품제조 15회 EB 441.6억, 삼보산업 4회 45억, 빅텐츠 3회 23억)
+            out["chk"] = out["chk"] or f"정기보고서 표에는 {base / 1e8:,.1f}억으로 읽혔으나 공시에는 {cur / 1e8:,.1f}억이 남아 있음 — 공시 잔액 사용"
+            keep = True
+        else:                                              # 보고서가 더 늦은 날 기준이거나 자기 보유분을 뺀 경우
+            out["chk"] = out["chk"] or f"공시 잔액 {cur / 1e8:,.1f}억이 보고서 잔액보다 큼 — 보고서 잔액을 씀(공시 쪽에 회사가 되사서 보유한 사채가 들어 있을 수 있음)"
+            out["ref"] = snap[-1]["rcept_no"]
+            cur = base; src = [x for x in src if x != snap[-1]["rcept_no"]]
     if not src and base:                                   # 기준일 앞 취득 공시의 '취득 후 잔액'이 보고서 잔액보다 작음 → 보고서가 회사 보유분까지 넣었을 수 있음(더코디 9회, 씨큐브 3회)
         pre = [e for e in sorted(past, key=key) if e["eff_dt"] <= bd]
         ps = [e for e in pre if e.get("remaining") is not None]
@@ -487,25 +511,31 @@ def reconcile(row, evs, today):
             if r0 < base - max(SMALL, base * 0.01):
                 out["chk"] = f"{ps[-1]['eff_dt']} 공시 잔액 {max(r0, 0) / 1e8:,.1f}억과 다름 — 보고서 잔액에 회사가 되사서 보유한 사채가 들어 있을 수 있음"
                 out["ref"] = ps[-1]["rcept_no"]
-    if snap and snap[-1]["doc"] == "행사" and cur == snap[-1]["remaining"]:   # 전환 공시의 '미전환 잔액'에는 회사가 되사서 보유한 사채가 들어갈 수 있음 → 앞선 취득 공시의 '취득 후 잔액'에서 이어 계산한 값과 비교(시선AI 4회: 0억이어야 하는데 8.5억)
-        s1, pre = snap[-1], [e for e in snap[:-1] if e["doc"] in ("취득", "취득결정")]
-        if pre:
-            p0 = pre[-1]
-            r1 = p0["remaining"] + sum(sign(e) for e in flows if p0["eff_dt"] < e["eff_dt"] <= s1["eff_dt"])
-            if s1["remaining"] - max(r1, 0) > max(SMALL * 10, face * 0.005):
-                out["chk"] = out["chk"] or f"취득 공시로 이어 계산하면 {max(r1, 0) / 1e8:,.1f}억 — 전환 공시 잔액에 회사가 되사서 보유한 사채가 들어 있을 수 있음"
-                out["ref"] = out.get("ref") or p0["rcept_no"]
+    if snap and all(e.get("amount") is not None for e in flows):
+        s1 = snap[-1]
+        p0 = next((e for e in reversed(snap[:-1]) if e["doc"] in ("취득", "취득결정")), None) if base is None or keep else None
+        if s1["doc"] == "행사" and cur is not None and cur >= s1["remaining"] - SMALL:   # 전환 공시의 '미전환 잔액'에는 회사가 되사서 보유한 사채가 들어갈 수 있음 → 보고서 잔액에서 이어 계산한 값과 비교(시선AI 4회 0억·삼현 1회 217억·빛과전자 14회 0억)
+            r1 = max(base + sum(sign(e) for e in flows), 0.0) if base is not None and not keep else max(p0["remaining"] + sum(sign(e) for e in flows if e["eff_dt"] > p0["eff_dt"]), 0.0) if p0 else cur
+            if cur - r1 > max(SMALL * 10, face * 0.005) and any(e["act"] == "취득" for e in flows):
+                out["chk"] = out["chk"] or f"취득·매도까지 이어 계산하면 {r1 / 1e8:,.1f}억 — 전환 공시 잔액에 회사가 되사서 보유한 사채가 들어 있을 수 있음"
+        elif s1["doc"] in ("취득", "취득결정") and base is not None and not keep:
+            a0 = next((e.get("amount") or 0 for e in raw if e["rcept_no"] == s1["rcept_no"] and e.get("seq") == s1.get("seq")), 0)
+            if face >= SMALL and s1["remaining"] + a0 > face * 1.001 and base - s1["remaining"] < SMALL:   # 전부 되산다면서 '취득 후 잔액'도 전액(휴림에이텍 16회: 100억 취득, 잔액 100억)
+                out["chk"] = out["chk"] or f"{a0 / 1e8:,.1f}억을 되샀다는 공시인데 취득 후 잔액도 {s1['remaining'] / 1e8:,.1f}억으로 적혀 있음"
+                out["flow"] = {}
+            elif s1["remaining"] < SMALL and cur < SMALL and base - sum(-sign(e) for e in flows) > base * 0.5:   # 잔액 0이라는데 되산 금액은 일부뿐(하이퍼코퍼레이션 16회: 98억 중 3억)
+                out["chk"] = out["chk"] or f"공시에는 취득 후 잔액 0인데 확인되는 감소는 {sum(-sign(e) for e in flows) / 1e8:,.1f}억뿐(보고서 잔액 {base / 1e8:,.1f}억)"
     if warr and (cur is None or cur >= SMALL):
         wa = sum(e.get("amount") or 0 for e in warr if e["act"] != "잔액")
         out["chk"] = out["chk"] or f"신주인수권 {wa / 1e8:,.1f}억 행사, 사채로 대신 납입했는지에 따라 잔액이 줄 수 있음"
         out["ref"] = out.get("ref") or warr[-1]["rcept_no"]
-    if cur is not None and face >= SMALL and (base or 0) <= face * 1.001 < cur:      # 발행총액 칸이 틀린 보고서(엘앤에프 7회: 7원)는 비교하지 않음
+    if cur is not None and not keep and face >= SMALL and (base or 0) <= face * 1.001 < cur:      # 발행총액 칸이 틀린 보고서(엘앤에프 7회: 7원)는 비교하지 않음
         out["chk"] = out["chk"] or "공시를 더한 잔액이 발행총액보다 큼"; cur = float(face)
     if bad:
         out["chk"] = out["chk"] or "읽지 못한 공시 있음"; src += [e["rcept_no"] for e in bad]
     if fx:
         out["chk"] = out["chk"] or f"외화({fx[-1]['ccy']}) 공시 — 원화 잔액 미환산"; src += [e["rcept_no"] for e in fx]
-    out["cur"], out["src"] = cur, list(dict.fromkeys(src))
+    out["cur"], out["src"], out["keep"] = cur, list(dict.fromkeys(src)), keep
     if src and flows:
         out["dt"] = t
         acts = list(dict.fromkeys(e["act"] for e in flows))
@@ -683,11 +713,12 @@ def refit(con):
     """발행실적표·주석으로 복원한 잔액(보고서명에 ※) 중, 예전 코드가 기준일~접수일 사이 공시를 이미 뺐을 수 있는 회사만 보고서를 다시 읽어 분기말 기준으로 맞춤(회사당 2~3콜).
     그대로 두면 같은 전환·취득을 원장이 한 번 더 빼게 된다."""
     import mezz
-    todo = []
+    todo = [r[0] for r in con.execute("SELECT DISTINCT corp_code FROM mezz_outstanding WHERE name LIKE '%발행실적표 ''%일부%' OR name LIKE '%발행실적표 ''%상환전%'")]   # '일부상환'을 0으로 저장한 회사는 고친 파서로 보고서를 다시 읽어 남은 금액을 채움
     for cc, rn, nm in con.execute("SELECT corp_code, rcept_no, MAX(report_nm) FROM mezz_outstanding WHERE report_nm LIKE '%※%' AND base_dd IS NULL GROUP BY corp_code").fetchall():
         end = report_end(nm)
         if end and con.execute("SELECT 1 FROM mezz_ledger WHERE corp_code=? AND ok=1 AND eff_dt>? AND rcept_no<=? LIMIT 1", (cc, end, rn)).fetchone():
             todo.append(cc)
+    todo = list(dict.fromkeys(todo))
     for cc in todo:
         try:
             mezz.fetch_outstanding(con, cc)
@@ -800,6 +831,12 @@ def apply(rows, issues, evs, today=None, base_nm=None, withdrawn=()):
                          "period": f"{i['cv_bgd']}~{i.get('cv_edd') or ''}" if i.get("cv_bgd") else None})
     else:
         kept = rows
+    for o in kept:                                         # 발행실적표에 '일부상환·일부교환·상환전'이라고 적힌 사채를 예전 코드가 잔액 0으로 저장함(HD한국조선해양 EB 6,000억, DB하이텍 EB 1,256억, 삼보산업 CB '상환전') → 0이 아니라 '모름'
+        t = re.search(r"발행실적표 '([^']*)", o.get("name") or "")
+        if t and not (o.get("remndr_amt") or 0) and re.search(r"일부|상환\s*전(?!환)|미상환|미전환|미교환", t[1]):
+            o["part"] = t[1]; o["remndr_amt"] = o["remndr_stock"] = None
+            if not re.search(r"일부", t[1]):
+                o["remndr_amt"] = o.get("face_amt")
     iss = {(i["kind"], str(i.get("tm") or "").strip()): i for i in sorted(issues or [], key=lambda x: x["rcept_no"])}
     tot = {"base": 0.0, "cur": 0.0, "chk": 0.0, "n_chk": 0, "today": today, "end": end, "q": 0.0, "acq": 0.0, "conv": 0.0, "sold": 0.0, "iss": 0.0, "etc": 0.0}
     used = set()
@@ -816,17 +853,28 @@ def apply(rows, issues, evs, today=None, base_nm=None, withdrawn=()):
         if o.get("fresh") and o["remndr_amt"] is None:     # 납입 전
             o.update(cur_amt=None, cur_dt=None, cur_tag=None, cur_src=[], cur_chk=None, cur_note=None, cur_plan=[], base_dd=None); continue
         r = reconcile(q, evs, today)
+        if o.get("part") and r["cur"] is None:
+            tot["unk"] = tot.get("unk", 0) + 1; tot["unk_face"] = tot.get("unk_face", 0.0) + (o.get("face_amt") or 0)
+            r["chk"] = r["chk"] or f"보고서에 '{o['part']}'으로만 적혀 있어 남은 금액 미확인(발행 {(o.get('face_amt') or 0) / 1e8:,.1f}억)"
+        if not o.get("part") and o.get("remndr_amt") and re.search(r"발행실적표 '[^']*일부", o.get("name") or "") and r["cur"] == o["remndr_amt"]:
+            r["chk"] = r["chk"] or "보고서에 '일부상환'으로만 적혀 있어, 발행액에서 공시로 확인된 전환·상환액을 뺀 추정 잔액"
         o.update(cur_amt=r["cur"], cur_dt=r["dt"], cur_tag=r["tag"], cur_src=r["src"], cur_chk=r["chk"], cur_note=r["note"], cur_plan=r["plan"], cur_ref=r.get("ref"), base_dd=bd or None)
         tot["base"] += o.get("remndr_amt") or 0
         tot["cur"] += r["cur"] or 0
         # 분기말 잔액 → 이후 변동 → 현재 잔액. 분기말 뒤에 발행된 사채는 보고서 표에 이미 적혀 있어도 분기말 잔액이 아니라 신규 발행으로 센다(재무제표와 같은 날짜로 맞춤)
         late = bool(end and (o.get("isu_dd") or "") > end)
-        o["q_amt"] = 0 if o.get("fresh") or late else (o.get("remndr_amt") or 0)
-        tot["q"] += o["q_amt"]; tot["iss"] += (o.get("remndr_amt") or 0) - o["q_amt"]
+        back = o.get("remndr_amt") is None and r["cur"] is not None or r.get("keep")   # 보고서 잔액이 없거나 틀린 사채: 현재 잔액에서 분기말 뒤 변동을 되돌려 분기말 잔액을 구함
+        rem = max(r["cur"] - sum(r["flow"].values()), 0.0) if back else (o.get("remndr_amt") or 0)
+        o["q_amt"] = 0 if o.get("fresh") or late else rem
+        tot["q"] += o["q_amt"]; tot["iss"] += rem - o["q_amt"]
+        if back:
+            tot["q_add"] = tot.get("q_add", 0) + o["q_amt"]
+        if (r["cur"] or 0) < SMALL and rem < SMALL:        # 분기말에도 지금도 잔액이 없는 사채의 뒤늦은 공시는 '이후 변동'으로 세지 않음
+            r["flow"] = {}
         fsum = 0.0
         for k, v in r["flow"].items():
             tot[k] += v; fsum += v
-        tot["etc"] += (r["cur"] or 0) - (o.get("remndr_amt") or 0) - fsum
+        tot["etc"] += (r["cur"] or 0) - rem - fsum
         if r["chk"] and (r["cur"] is None or r["cur"] >= SMALL):
             tot["chk"] += r["cur"] or 0; tot["n_chk"] += 1
     # 보고서 표에도 최근 발행결정에도 없는데 취득 공시에 잔액이 남아 있는 사채(엘앤에프 2023년 해외 EB) → 공시 기준 행으로 추가

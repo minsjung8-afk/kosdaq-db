@@ -217,6 +217,20 @@ assert _ml.legacy([{"rcept_no": "20261209900374", "kind": "전환", "report_nm":
 _st = _now(75 * _E8, [_L("20261012000471", "취득결정", "취득", 75 * _E8, 0.0, "2026-10-13"), _L("20261013000416", "취득결정", "취득", None, None, "2026-10-23", corr=1, orig_dt="2026-10-13"), _L("20261019000339", "취득결정", "취득", 50 * _E8, 25 * _E8, "2026-10-20", corr=1, orig_dt="2026-10-12")])
 assert _st["cur"] == 25 * _E8 and _st["flow"] == {"acq": -50 * _E8}, _st                                                                    # STX그린로지스: '미정' 중간 정정
 
+_ru = _now(1056 * _E8, [_L("20261002000001", "취득", "취득", 430 * _E8, 1056 * _E8), _L("20261103000001", "취득", "취득", 276 * _E8, 780 * _E8)], face=1665 * _E8)
+assert _ru["cur"] == 780 * _E8 and _ru["flow"] == {"acq": -276 * _E8} and not _ru["chk"], _ru                                                 # 루닛: 보고서가 10/2 취득까지 이미 반영 → 이후 변동에 두 번 세지 않음
+_hc = _now(0.0, [_L("20261002000001", "행사", "교환", 40 * _E8), _L("20261002000001", "행사", "잔액", rem=481 * _E8)], face=581 * _E8)
+assert _hc["cur"] == 481 * _E8 and _hc["chk"] and _hc["keep"], _hc                                                                             # 한국화장품제조: 보고서 표 0인데 공시에는 잔액이 남음 → 0으로 단정하지 않음
+_sh = _now(485 * _E8, [_L("20261008000001", "취득결정", "취득", 97 * _E8, 388 * _E8, "2026-10-29"), _L("20261030000001", "행사", "전환", 170 * _E8), _L("20261030000001", "행사", "잔액", rem=315 * _E8)], face=485 * _E8)
+assert _sh["cur"] == 315 * _E8 and "218.0억" in _sh["chk"], _sh                                                                              # 삼현: 전환 공시 잔액에 되산 97억이 섞임
+_pt = lambda t, **k: _ml.apply([{"kind": "EB", "name": f"제1회 교환사채 (발행실적표 '{t}')", "isu_dd": "2025-03-28", "exprd_dd": "2030-03-28", "face_amt": 6000 * _E8, "remndr_amt": 0, "report_nm": "분기보고서 (2026.09)", "rcept_no": "20261116000939"}], [], k.get("ev", []), "2026-12-30")
+assert _pt("일부상환")[0][0]["cur_amt"] is None and "미확인" in _pt("일부상환")[0][0]["cur_chk"] and _pt("상환전")[0][0]["cur_amt"] == 6000 * _E8 and _pt("전액상환")[0][0]["cur_amt"] == 0   # HD한국조선해양·삼보산업
+import mezz  # noqa
+_t1 = {"cmpy": "", "knd": "교환사채", "isu": "2025-03-28", "amt": 6000 * _E8, "unit": 1e6, "rate": "", "mtd": "2030-03-28"}; _ot = mezz.issue_table_rows
+for _rc, _want in (("일부상환", None), ("상환전", 6000 * _E8), ("전액상환", 0), ("미상환", 6000 * _E8)):
+    mezz.issue_table_rows = lambda x, _r=_rc: [{**_t1, "rec": _r}]
+    assert mezz.outstanding_from_issue_table("", [{"rcept_no": "1", "kind": "EB", "pymd": "2025-03-28", "face_amt": 6000 * _E8, "tm": "1", "bd_knd": "교환사채"}])[0]["remndr_amt"] == _want, _rc
+mezz.issue_table_rows = _ot
 import tempfile as _tf0  # noqa
 _ml.SEED = __import__("pathlib").Path(_tf0.mkdtemp()) / "none.jsonl"                                                                         # 저장소의 실제 재사용 파일이 시험에 섞이지 않게
 # 저장 → 채우기(이어하기) → 화면 JSON

@@ -458,8 +458,9 @@ def outstanding_from_issue_table(xml_text, issues, own=None, events=None, rcept_
     own_rows = tab
     for it in own_rows:
         rec = it["rec"].replace(" ", "")
-        settled = ("미상환" not in rec) and bool(re.search(r"상환|전환|행사|교환|소각", rec))   # 상환·전환 완료 행도 짝지어 잔액 0으로 기록(미확인과 구분)
-        if not settled and "미상환" not in rec:
+        part_ = bool(re.search(r"일부", rec)); open_ = bool(re.search(r"미상환|미전환|미교환|미행사|상환전(?!환)", rec))   # 2026-12-30: '일부상환·일부교환'(HD한국조선해양·DB하이텍·농심 EB)과 '상환전'(삼보산업)을 상환 완료로 보고 잔액 0으로 적던 오류
+        settled = not open_ and not part_ and bool(re.search(r"상환|전환|행사|교환|소각", rec))   # 상환·전환 완료 행도 짝지어 잔액 0으로 기록(미확인과 구분)
+        if not settled and not open_ and not part_:
             continue
         same_day = sum(1 for x in own_rows if x["isu"] == it["isu"] and _own_row(x))
         for iss in issues:
@@ -491,7 +492,7 @@ def outstanding_from_issue_table(xml_text, issues, own=None, events=None, rcept_
                     if nr and nr[0]["remndr_amt"] is not None:
                         rem = nr[0]["remndr_amt"]
             prc = iss.get("cv_prc")
-            nm = base + (" (일부상환)" if partial else "") + tag
+            nm = base + ((" (일부상환)" if "미상환" in rec else f" (발행실적표 '{it['rec']}')") if partial else "") + tag
             out.append({"kind": iss["kind"], "name": nm[:80], "isu_dd": iss["pymd"], "exprd_dd": it["mtd"] or iss.get("mtd"),
                         "face_amt": face, "cv_rt": iss.get("cv_rt"), "cv_prc": prc,
                         "remndr_amt": rem, "remndr_stock": (round(rem / prc) if rem and prc else None),

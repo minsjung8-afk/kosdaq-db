@@ -320,6 +320,12 @@ def main():
             mezz_ledger.backfill(con, bgn="1y" if a.type.endswith("1년") else None, limit=a.limit)
             mezz_ledger.compare(con, out_path="unlisted_candidates.xlsx")
             mezz_ledger.dump(con)
+            if a.codes:                                    # 배포 전 사이트 전체 빌드 시험 + 표본 회사 완성 JSON(유료 호출·배포 키는 미리 제거)
+                for k in ("ANTHROPIC_API_KEY", "CLOUDFLARE_API_TOKEN", "DART_API_KEY"):
+                    _o.environ.pop(k, None)
+                import build_site
+                build_site.build()
+                mezz_ledger.sample(build_site.SITE, a.codes)
         elif a.type == "상환원장확인":                     # 2026-12-30: DART 호출 없이(미리보기에서 읽어 둔 원장만 사용) 전후 비교 + 사이트 전체 빌드 시험 + --codes 회사의 완성 JSON을 로그로. DB 저장·배포 없음
             import os as _o, mezz_ledger
             for k in ("ANTHROPIC_API_KEY", "CLOUDFLARE_API_TOKEN", "DART_API_KEY"):   # 유료 호출·배포·DART 호출이 끼어들 수 없게
