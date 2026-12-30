@@ -8,9 +8,12 @@ export async function onRequestGet({ request, env }) {
   try {
     const u = new URL(request.url).searchParams.get("u") || "";
     if (!/^https?:\/\//.test(u)) return no(400, "bad url");
-    // https 사진은 상세자료(detail/imgs.json: {코드:[주소]})에 실린 것만 — HTML 저장본에 사진을 넣을 때 씀(2026-12-30)
-    const l = await env.ASSETS.fetch(new URL(u.startsWith("https:") ? "/detail/imgs.json" : "/data/imgs.json", request.url));
-    if (!l.ok || !Object.values(await l.json()).flat().includes(u)) return no(403, "not listed");
+    // http 사진: data/imgs.json 목록. https 사진: HTML 저장본에 넣을 때만 쓰며(2026-12-30), 상세자료(detail/imgs.json)나 그 회사 자료(data/c/코드.json의 brief.photos)에 실린 주소만
+    const J = async p => { const l = await env.ASSETS.fetch(new URL(p, request.url)); return l.ok ? l.json().catch(() => null) : null; };
+    const c = new URL(request.url).searchParams.get("c") || "";
+    const ok = u.startsWith("http:") ? (await J("/data/imgs.json") || []).includes(u)
+      : Object.values(await J("/detail/imgs.json") || {}).flat().includes(u) || (/^[0-9A-Z]{6,9}$/.test(c) && (((await J(`/data/c/${c}.json`) || {}).brief || {}).photos || []).some(p => p.src === u));
+    if (!ok) return no(403, "not listed");
     const r = await fetch(u, { headers: { "user-agent": "Mozilla/5.0 (compatible; kosdaq-db/1.0; +https://kosdaq-db.pages.dev/)" }, redirect: "manual", cf: { cacheTtl: 86400 } });
     const t = r.headers.get("content-type") || "", n = +(r.headers.get("content-length") || 0);
     if (!r.ok || !/^image\/(jpeg|png|webp|gif|bmp|jpg|pjpeg)/i.test(t) || n > 8e6) return no(404, "no image");

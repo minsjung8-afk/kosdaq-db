@@ -1,0 +1,51 @@
+/* 상세자료 공용 모양(2026-12-30) — 요약자료(brief.js CSS)와 같은 색·표·제목·막대. 모든 detail/코드.html 이 이 파일 하나를 쓴다. HTML 저장 때는 save.js가 파일 안에 넣는다.
+   색: 진남색 #1b2b45 + 회색. 빨강 #b3261e는 음수·나쁜 값·먼저 볼 것에만 */
+@page{size:A4;margin:13mm 12mm 14mm}
+*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+body{margin:0;background:#fff;color:#16181d;font:9.6pt/1.5 "Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR","Noto Sans CJK KR",sans-serif;-webkit-text-size-adjust:100%;text-size-adjust:100%;word-break:keep-all;overflow-wrap:break-word}
+.doc{max-width:186mm;margin:0 auto}
+header{display:flex;justify-content:space-between;align-items:flex-end;gap:6mm;border-bottom:2.2pt solid #1b2b45;padding-bottom:2.5mm;margin-bottom:3.5mm}
+h1{font-size:19pt;line-height:1.15;margin:0;color:#1b2b45}header .r{text-align:right;font-size:8pt;color:#50586a;line-height:1.45;flex:none}header .s{font-size:8.6pt;color:#50586a;margin-top:1mm}header .s b{color:#1b2b45}
+h2{font-size:12pt;margin:6mm 0 2mm;padding-left:2.4mm;border-left:3.2pt solid #1b2b45;line-height:1.25;color:#1b2b45;break-after:avoid}
+h3{font-size:9.8pt;line-height:1.5;margin:3.8mm 0 1.2mm;break-after:avoid}
+p{margin:0 0 1.6mm}p.cap{margin:2.4mm 0 .8mm;font-size:8.6pt;color:#50586a;break-after:avoid}p.n{font-size:7.6pt;color:#5a6272;line-height:1.4;margin:0 0 1.8mm}
+.k{font-weight:700;color:#1b2b45}.u{font-weight:700;color:#1b2b45}.neg{color:#b3261e}
+.kpi{display:grid;grid-template-columns:repeat(4,1fr);border:.6pt solid #aeb6c4;margin:0 0 3mm;break-inside:avoid}.kpi div{padding:1.8mm 2.2mm;border-right:.6pt solid #d4d9e2}.kpi div:last-child{border-right:0}
+.kpi span{display:block;font-size:7.8pt;color:#5a6272}.kpi b{display:block;font-size:12.5pt;line-height:1.25;color:#1b2b45;white-space:nowrap}.kpi small{display:block;font-size:7.6pt;color:#5a6272;line-height:1.35}.kpi .bad b{color:#b3261e}.kpi .warn b{color:#9a5b00}
+.co{border:.6pt solid #aeb6c4;padding:2.2mm 3mm 1.4mm;margin:0 0 3mm}.co b.h{display:block;font-size:9.8pt;margin-bottom:.8mm}.co p{margin:0 0 1.1mm;padding-left:3mm;text-indent:-3mm}
+.co.first{border:.6pt solid #b3261e;border-left:3.2pt solid #b3261e}.co.first b.h,.co.first .k{color:#b3261e}
+#chg{border:.6pt solid #b3261e;border-left:3.2pt solid #b3261e;padding:2.2mm 3mm;margin:0 0 3mm}#chg b{color:#b3261e}#chg p{margin:.8mm 0 0}
+.tw{margin:0 0 2mm}table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:8.4pt;line-height:1.36;border-top:1pt solid #1b2b45;border-bottom:.8pt solid #1b2b45}
+th{background:#e4e7ed;font-weight:700;padding:.9mm 1.2mm;text-align:center;vertical-align:middle;border-bottom:.6pt solid #9aa3b3}td{padding:.75mm 1.2mm;border-bottom:.4pt solid #d8dce4;vertical-align:middle;white-space:pre-line}
+tr{break-inside:avoid}thead{display:table-header-group}tr.t td{font-weight:700;background:#f1f3f7}td.r{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}td.r.w{white-space:normal}td.c{text-align:center}td.nw{white-space:nowrap}
+.kv td:first-child{background:#e4e7ed;font-weight:700}td.sp{border-left:.6pt solid #9aa3b3}th.s{font-weight:400}td.sh{color:#5a6272}
+.tight td{padding:.5mm 1.2mm}.keep{break-inside:avoid}.x8 table{font-size:7.8pt}.x10 table{font-size:7.4pt}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:4mm;align-items:start}.pair .tw{margin:0 0 2mm}.pair table{font-size:8.2pt}
+.cond{border:.6pt solid #aeb6c4;background:#f1f3f7;padding:2.2mm 3mm;margin:2mm 0 3mm;break-inside:avoid}.cond .h{font-size:9.8pt;margin-right:2mm}.cond small{font-size:7.8pt;color:#5a6272}.cond ol{margin:1mm 0 0;padding-left:5mm}.cond li{margin-bottom:.6mm}
+.im{margin:1mm 0 2mm;break-inside:avoid}svg{display:block;width:100%;height:auto;border:.5pt solid #d4d9e2}
+.ph{display:grid;grid-template-columns:repeat(4,1fr);gap:2.5mm;margin:1.5mm 0;break-inside:avoid}.ph.n1,.ph.n2{grid-template-columns:1fr 1fr}.ph.n3{grid-template-columns:repeat(3,1fr)}.ph figure{margin:0}.ph img{display:block;width:100%;height:30mm;object-fit:cover;border:.5pt solid #cfd5df;background:#f5f6f8}.ph figcaption{font-size:7.8pt;text-align:center;margin-top:.8mm;line-height:1.3}
+.foot{margin-top:5mm;border-top:.6pt solid #aeb6c4;padding-top:1.5mm}.pb{break-before:page}
+.bar{position:sticky;top:0;z-index:2;background:#1b2b45;padding:8px;text-align:center}.bar button{margin:0 4px;font:700 14px/1.5 inherit;font-family:inherit;font-weight:700;font-size:14px;padding:8px 20px;border:0;border-radius:6px;background:#fff;color:#1b2b45;cursor:pointer}.bar a{position:absolute;left:14px;top:50%;transform:translateY(-50%);color:#d4d9e2;font-size:13px;text-decoration:none}
+@media print{.bar{display:none}}
+@media screen{body{background:#dfe3ea}.doc{background:#fff;padding:13mm 12mm;margin:16px auto;max-width:210mm;box-shadow:0 1px 6px rgba(0,0,0,.18)}}
+@media screen and (max-width:720px){body{background:#fff;font-size:13.5px}.doc{padding:18px 12px;margin:0;box-shadow:none}header{display:block}header .r{text-align:left;margin-top:6px}.bar{display:flex;justify-content:flex-end;align-items:center;gap:7px}.bar a{position:static;transform:none;margin-right:auto;white-space:nowrap}.bar button{margin:0;padding:8px 13px;font-size:13px;white-space:nowrap}
+.kpi{grid-template-columns:1fr 1fr}.kpi div:nth-child(2n){border-right:0}.kpi div:nth-child(-n+2){border-bottom:.6pt solid #d4d9e2}.pair{grid-template-columns:1fr;gap:0}.ph,.ph.n3{grid-template-columns:1fr 1fr;gap:10px}.ph img{height:110px}
+table,.pair table{font-size:11.5px}.x6 table,.ys table{font-size:10px}.x8 table{font-size:9.2px}.x10 table{font-size:8.4px}th,td,.tight td{padding:4px 3px}.kv td{padding:5px 6px}.x8 th,.x8 td,.x10 th,.x10 td,.ys th,.ys td{padding:4px 1.5px;letter-spacing:-.05em}.ys td:first-child{overflow-wrap:anywhere}td.nw{letter-spacing:-.07em}td,th{overflow-wrap:anywhere}.ys col:first-child{width:21%!important}p.n{font-size:11.5px}}
+h4{font-size:9pt;margin:1.6mm 0 1mm;break-after:avoid}h4 small{font-weight:400;font-size:7.8pt;color:#5a6272;margin-left:1.5mm}
+table.pl{font-size:8.2pt}.pl td{padding:.5mm 1.5mm}.pl td.n,.pl th.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}.pl tr.g td{font-weight:700}.pl tr.r td{color:#5a6272}.pl tr.r td.neg,.pl td.neg{color:#b3261e}.pl tr.hd th{padding:.6mm 1.5mm;border-top:.6pt solid #9aa3b3}.pl tr.hd th:first-child{text-align:left}
+td.neg,td.sh.neg{color:#b3261e}
+@media screen and (max-width:720px){table.pl{font-size:10.4px}.pl td,.pl th{padding:3px 3px}.pl th.n{white-space:normal}}
+/* 요약자료에서 그대로 가져온 칸(.bf) — brief.js CSS와 같은 값 */
+.bf{margin-bottom:2mm}.bf .nt:not(.bz){table-layout:fixed}
+.kpi.c1{grid-template-columns:1fr}.kpi.c2{grid-template-columns:1fr 1fr}.kpi.c3{grid-template-columns:repeat(3,1fr)}
+.key{display:grid;grid-template-columns:repeat(5,1fr);border:.6pt solid #aeb6c4;margin-bottom:3mm;break-inside:avoid}.key div{padding:1.8mm 2.2mm;border-right:.6pt solid #d4d9e2}.key div:last-child{border:0}.key b{display:block;font-size:12.5pt;line-height:1.25;color:#1b2b45;white-space:nowrap}.key span{font-size:7.8pt;color:#5a6272}.key .bad b{color:#b3261e}.key small{display:block;font-size:7.6pt;color:#5a6272;white-space:nowrap}
+.doc h2 small,.doc h3 small{font-weight:400;font-size:8pt;color:#5a6272;margin-left:1.5mm}
+.bf table{table-layout:auto}.bf table.pl{table-layout:fixed}.bf td{white-space:normal;vertical-align:top;padding:.75mm 1.5mm}.bf th{padding:.9mm 1.5mm}.bf td.n,.bf th.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}.bf td.l{white-space:nowrap}
+.bf tr.g td{font-weight:700}.bf td.i{padding-left:4mm}.bf tr.h td{background:#e4e7ed;font-weight:700}.bf .cur{background:#f7f3e6}.src{font-size:7.6pt;color:#5a6272;line-height:1.4;margin:1mm 0 2mm}
+.bf .kv{table-layout:fixed}.bf .kv th{width:20mm;text-align:left;white-space:nowrap}.bf .kv td:first-child{background:none;font-weight:400}.two{display:grid;grid-template-columns:1fr 1fr;gap:4mm;align-items:start;margin-bottom:2mm}
+.ib{gap:3.5mm}.ib table{font-size:7.8pt;line-height:1.22}.bf .ib td{padding:.42mm 1.2mm}.bf .ib th{padding:.6mm 1.2mm;vertical-align:middle;line-height:1.15}.ib th small{font-weight:400}.ib .nm{width:31mm;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ib .i .nm{width:28.2mm}.ib .i2 .nm{width:25.2mm}.bf .ib td.i{padding-left:4mm}.bf .ib td.i2{padding-left:7mm;color:#4a5160}
+.sm{font-size:7.8pt}.bf .sm th,.bf .sm td{padding:.6mm 1.1mm}.bz td:first-child{width:29mm;background:#f1f3f7}.bf .nt td:first-child{white-space:nowrap;text-align:center;font-weight:700}.bf .bz td:first-child{text-align:left}.bz td:first-child small{display:block;font-weight:400;font-size:7pt;color:#5a6272}.mu{color:#5a6272}.sv-bad{color:#b3261e}.sv-warn{color:#9a5b00}.sv-info,.sv-fact{color:#3a5a8a}.sv-good{color:#1f6b45}
+@media screen{.doc h2{margin-top:8mm}}
+@media screen and (max-width:720px){.key,.kpi.c3{display:flex;flex-wrap:wrap}.key div,.kpi.c3 div{flex:1 1 50%;border-bottom:.6pt solid #d4d9e2}.key div:nth-child(2n),.kpi.c3 div:nth-child(2n){border-right:0}.key div:last-child,.kpi.c3 div:last-child{border-bottom:0}.key small{white-space:normal}.two{grid-template-columns:minmax(0,1fr);gap:8px}
+.bf table{font-size:11px}.bf .ib table{font-size:11px}.bf .ib .nm{width:auto;white-space:normal}.bf th,.bf td,.bf .ib td,.bf .ib th{padding:4px 3px}.bf .sm{font-size:9px;letter-spacing:-.04em}.bf .sm th,.bf .sm td{padding:3px 2px}.bf .sg{font-size:10px}.bf .sg td,.bf .sg th{padding:4px 2px}.bf table.pl{font-size:10.4px}.bf .pl th.n{white-space:normal}
+.bf .kv,.bf .kv tbody{display:block}.bf .kv tr{display:grid;grid-template-columns:74px minmax(0,1fr)}.bf .kv th,.bf .kv td{width:auto}.bf .nt td:first-child{white-space:normal}.bf .nt:not(.bz) th:first-child{width:46px!important}.bf .nt th[style*="34mm"],.bf .nt th[style*="44mm"]{width:84px!important}.bf .bz td:first-child{width:74px}.bf .sm th{min-width:28px}.bf .mz{font-size:9px;letter-spacing:-.05em}.bf .mz td{white-space:nowrap;padding:4px 1.5px}.bf .mz th{padding:4px 1.5px;white-space:normal;overflow-wrap:normal}}

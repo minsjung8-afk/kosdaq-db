@@ -1362,7 +1362,7 @@ addEventListener('scroll',()=>{const p=document.getElementById('estpop');if(p)p.
   // 이 페이지의 open()은 회사 열기 함수라 window.open을 쓸 수 없음 → 링크(blob)로 새 탭
   async function doBrief(){ const d=window.CURD; if(!d) return;
     try{ if(!window.buildBrief) await new Promise((ok,no)=>{ const sc=document.createElement('script'); sc.src='brief.js'; sc.onload=ok; sc.onerror=()=>no(new Error('양식 파일을 불러오지 못함')); document.head.appendChild(sc); });
-      const t=new Date(), p=n=>String(n).padStart(2,'0'), html=window.buildBrief(d,{bar:1,date:`${t.getFullYear()}-${p(t.getMonth()+1)}-${p(t.getDate())}`});
+      const t=new Date(), p=n=>String(n).padStart(2,'0'), html=window.buildBrief(d,{bar:location.origin+location.pathname.replace(/[^/]*$/,''),code:(document.querySelector('#main [data-w]')||{dataset:{}}).dataset.w,date:`${t.getFullYear()}-${p(t.getMonth()+1)}-${p(t.getDate())}`});
       const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'})); a.target='_blank'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),60000); }
     catch(e){ alert('요약자료를 만들지 못했습니다: '+(e&&e.message||e)); } }
   function doPrint(){ const back=unfoldAll(); const done=()=>{ back(); removeEventListener('afterprint',done); }; addEventListener('afterprint',done); setTimeout(()=>window.print(),150); }
