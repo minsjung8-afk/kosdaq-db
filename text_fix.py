@@ -407,6 +407,43 @@ def post(d):
             c["n"]["notes"] += s
             if not s:
                 c["skip"].append((x["name"], x["path"], "특이사항 글이 다름"))
+    _log(_terms)(d)
+
+
+_T = {}
+
+
+def _terms(d):
+    """③ 요약자료 글(business.summary, review_points)의 풀어 쓴 말을 여신심사 실무 용어로(2027-01-01 사용자 요청, term_fix.json). 화면에만 적용하고 DB는 그대로 둔다. 숫자가 달라지면 바꾸지 않음"""
+    if not _T:
+        p = F.with_name("term_fix.json"); j = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+        by = defaultdict(list)
+        for cc, _, at, a, b in j.get("items") or []:
+            by[(cc, at)].append((a, b))
+        _T.update(rules=[(re.compile(a), b) for a, b in j.get("rules") or []], items=by)
+
+    def fx(s, at):
+        n = s
+        for a, b in _T["rules"]:
+            n = a.sub(b, n)
+        for a, b in _T["items"].get((d["company"].get("corp_code"), at), []):
+            n = n.replace(a, b)
+        if n != s and re.sub(r"\D", "", n) == re.sub(r"\D", "", s):
+            cfg()["n"]["용어"] += 1
+            return n
+        return s
+
+    def walk(o, at):
+        for k, v in (o.items() if isinstance(o, dict) else enumerate(o) if isinstance(o, list) else ()):
+            if isinstance(v, str):
+                o[k] = fx(v, at)
+            else:
+                walk(v, at)
+    walk((d.get("business") or {}).get("summary"), "business")
+    walk(d.get("review_points"), "review")
+    walk(d.get("fin_ai"), "ai")                      # 특이사항 제목은 AI 의견 캐시 열쇠(fin_ai)라 fin_notes.py에서는 그대로 두고, 여기(열쇠를 쓴 뒤)에서 화면 글만 바꾼다
+    for n in d.get("fin_notes") or []:
+        n["title"] = fx(n.get("title") or "", "notes")
 
 
 _AMT = re.compile(r"(?<![\d.,])(\d{1,3}(?:,\d{3})+)\s*억")
