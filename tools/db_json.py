@@ -35,7 +35,7 @@ if J.get("find"):      # 요약자료 글에서 어색한 표현이 든 글만 �
     sys.exit()
 skip = set(J["skip"]); C = [dict(c) for c in B.q(con, "SELECT * FROM company")]
 rev = {r[0]: r[1] for r in con.execute("SELECT corp_code, MAX(revenue) FROM fin_kpi WHERE reprt_code='11011' AND bsns_year=(SELECT MAX(bsns_year) FROM fin_kpi WHERE reprt_code='11011') GROUP BY corp_code")}
-L = [c for c in C if not c.get("delisted_dt") and "코스닥" in str(c.get("market")) + ("코스닥" if "KOSDAQ" in str(c.get("market")).upper() else "")]
+L = [c for c in C if not c.get("delisted_dt") and str(c.get("market")).upper() == J.get("market", "KOSDAQ")]
 L.sort(key=lambda c: -(rev.get(c["corp_code"]) or 0)); R = [c for c in L if c["stock_code"] not in skip]
 P = lambda tag, o: [print(f"@@{tag}:{i:04d}:{b[i*4000:i*4000+4000]}", flush=True) for b in [base64.b64encode(gzip.compress(json.dumps(o, ensure_ascii=False).encode(), 9)).decode()] for i in range((len(b) + 3999) // 4000)]
 P("LIST", {"all": [[c["stock_code"], c["corp_name"], c["corp_code"], c["market"], c["sector_krx"], c.get("sect_tp"), rev.get(c["corp_code"])] for c in C if not c.get("delisted_dt")], "left": [c["stock_code"] for c in R]})
