@@ -163,7 +163,7 @@ _RCPS = re.compile(r"(상환전환|전환상환|상환|전환권상환|상환전
 _RCPS_NO = re.compile("파생|자본금|준비금|자본잉여|할인발행차금|상환할증금|전환권조정|주식발행|차입금|사채")
 
 
-def _rcps_rows(bs, norm):
+def _rcps_rows(bs, norm, also=None):
     """재무상태표의 상환우선주부채·상환전환우선주부채 줄. 상환권이 없는 전환우선주부채, 파생상품부채, 자본 항목은 넣지 않는다. 유동·비유동은 이름, 없으면 줄 위치로 정한다"""
     def pos(name):
         return next((r["ord"] for r in bs if norm(r.get("account_nm")) == name and r.get("ord") is not None), None)
@@ -171,7 +171,7 @@ def _rcps_rows(bs, norm):
     out = []
     for r in bs:
         nm, v, o, aid = norm(r.get("account_nm")), r.get("thstrm_amount"), r.get("ord"), r.get("account_id") or ""
-        if not v or v < 0 or not _RCPS.search(nm) or _RCPS_NO.search(nm) or not ("부채" in nm or "Liab" in aid or (o is not None and cl is not None and tl is not None and cl < o < tl)):
+        if not v or v < 0 or not (_RCPS.search(nm) or (also and re.fullmatch(also, nm))) or _RCPS_NO.search(nm) or not ("부채" in nm or "Liab" in aid or (o is not None and cl is not None and tl is not None and cl < o < tl)):
             continue
         cur = "비유동" if "비유동" in nm else "유동" if "유동" in nm or "단기" in nm else None
         if cur is None and None not in (o, cl, ncl):
@@ -200,7 +200,7 @@ def bor_apply(x, rows, items):
     out = [dict(i) for i in items if not any(re.fullmatch(p, i["nm"]) for p in R.get("drop") or [])]
     have = {(i["nm"], i["amt"]) for i in out}
     if R.get("rcps"):                                # 부채로 잡힌 상환우선주·상환전환우선주 줄(2026-12-31: 모든 회사에 같은 기준으로 총차입금에 넣음)
-        for i in _rcps_rows(bs, _norm_nm):
+        for i in _rcps_rows(bs, _norm_nm, R["rcps"] if isinstance(R["rcps"], str) else None):   # 글자면 그 회사가 다른 기간에 같은 우선주를 적은 이름
             if (i["nm"], i["amt"]) not in have:
                 have.add((i["nm"], i["amt"])); out.append(i)
     for a in R.get("add") or []:
