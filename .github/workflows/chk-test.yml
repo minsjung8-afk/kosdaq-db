@@ -3,7 +3,7 @@ name: chk-test
 on:
   push:
     branches: [claude/project-thread-98h1wb]
-    paths: ["tools/chk_dump*", ".github/workflows/chk-test.yml"]
+    paths: ["tools/chk_dump.py", ".github/workflows/chk-test.yml"]
 permissions: { contents: read }
 jobs:
   dump:
@@ -25,3 +25,12 @@ jobs:
           gunzip -f kosdaq.db.gz && pip install -q -r requirements.txt && python3 tools/chk_dump.py kosdaq.db chk.db && xz -T0 -6 chk.db && ls -la chk.db.xz
       - uses: actions/upload-artifact@v4
         with: { name: chk-dump, path: chk.db.xz, retention-days: 5, compression-level: 0 }
+  show:
+    needs: dump
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: chk-dump }
+      - run: xz -d chk.db.xz && python3 tools/chk_dump2.py chk.db
