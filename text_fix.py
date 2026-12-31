@@ -300,8 +300,11 @@ def _kpi_db(con):
     n = 0; R = lambda a, b, m=100, p=1: round(a / b * m, p) if a is not None and b else None
     for x in cfg()["kpi_db"]:
         per = defaultdict(list)
-        for fs, y, rc, col, was, new, *_ in x["set"]:
+        paid = set()      # 고친 이자비용의 근거가 현금흐름표 지급액인 기간(주석 이자비용이면 아님)
+        for fs, y, rc, col, was, new, *why in x["set"]:
             per[(fs, y, rc)].append((col, was, new))
+            if col == "int_exp" and new and why and "현금흐름" in str(why[0]) and "주석" not in str(why[0]):
+                paid.add((fs, y, rc))
         for (fs, y, rc), L in per.items():
             cur = con.execute("SELECT * FROM fin_kpi WHERE corp_code=? AND fs_div=? AND bsns_year=? AND reprt_code=?", (x["corp"], fs, y, rc)); r = cur.fetchone()
             if not r:
@@ -316,7 +319,7 @@ def _kpi_db(con):
             if not ch:
                 continue
             if "int_exp" in ch:
-                k["int_src"] = None if k["int_exp"] is None else "이자지급(CF)" if "int_paid" in ch and k["int_paid"] == k["int_exp"] else "이자비용"
+                k["int_src"] = None if k["int_exp"] is None else "이자지급(CF)" if ("int_paid" in ch and k["int_paid"] == k["int_exp"]) or (fs, y, rc) in paid else "이자비용"
                 den = abs(k["int_exp"] or 0) + abs(k.get("hybrid_dist") or 0); c = k["ebitda"] / den if k.get("ebitda") is not None and den else None
                 k["interest_cover"] = round(c, 1) if c is not None and abs(c) < 1000 else None      # 이자가 몇십만원뿐이면 배수가 뜻이 없음
             if ch & {"cash"} and k.get("borrowings") is not None:
