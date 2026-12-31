@@ -1,17 +1,17 @@
 name: chk-test
-# 자동 검산 시험(2027-01-01): 백업 DB를 읽기만 해서 시험 자료를 산출물로 남긴다. DART 호출·유료 호출·DB 저장·사이트 배포 없음. 시험 브랜치에 올릴 때만 실행
+# 자동 검산 시험(2027-01-01): 백업 DB를 읽기만 해서 검산 결과를 실행 기록에 찍는다. DART 호출·유료 호출·DB 저장·사이트 배포 없음. 시험 브랜치에 올릴 때만 실행
 on:
   push:
     branches: [claude/project-thread-98h1wb]
-    paths: ["tools/chk_dump.py", ".github/workflows/chk-test.yml"]
+    paths: ["tools/chk_run.py", "valchk.py", "val_src.json", ".github/workflows/chk-test.yml"]
 permissions: { contents: read }
 jobs:
-  dump:
+  run:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - name: read
+      - name: check
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -22,15 +22,4 @@ jobs:
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: |
           aws s3 cp "s3://$R2_BUCKET/kosdaq.db.gz" kosdaq.db.gz --endpoint-url "$R2_EP" --only-show-errors
-          gunzip -f kosdaq.db.gz && pip install -q -r requirements.txt && python3 tools/chk_dump.py kosdaq.db chk.db && xz -T0 -6 chk.db && ls -la chk.db.xz
-      - uses: actions/upload-artifact@v4
-        with: { name: chk-dump, path: chk.db.xz, retention-days: 5, compression-level: 0 }
-  show:
-    needs: dump
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: chk-dump }
-      - run: xz -d chk.db.xz && python3 tools/chk_dump2.py chk.db
+          gunzip -f kosdaq.db.gz && pip install -q -r requirements.txt && python3 tools/chk_run.py
