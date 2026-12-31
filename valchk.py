@@ -98,7 +98,7 @@ def check(rows, fin=False):
             elif avg > 0:
                 amort = k.get("int_src") == "이자비용" and conv >= .5 * B and rt < 40       # 전환사채 할인 상각이 든 발생 이자비용은 이자율이 높게 나옴
                 if rt > H["rate_hi"] and not amort and abs(I) - avg * H["rate_ref"] / 100 / ann >= H["rate_ex"]:
-                    t = f"이자비용이 평균 차입금의 {rt:,.0f}%(연환산). " + ("금융비용 총액을 쓴 값이라 외환·평가손실이 섞였을 수 있음" if k.get("int_src") == "금융비용" else "이자비용이 많게 또는 차입금이 적게 잡혔을 수 있음")
+                    t = f"이자비용이 평균 차입금의 {rt:,.0f}%(연환산)로 높음" + ("(금융비용 총액을 쓴 값이라 외환·평가손실 포함 여부 확인)" if k.get("int_src") == "금융비용" else "")
                     i.append(["이자율 높음", t])
                     if k.get("int_src") != "금융비용":
                         b.append(["이자율 높음", t])
