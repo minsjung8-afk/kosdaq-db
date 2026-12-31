@@ -23,7 +23,7 @@ def cfg():
         by = defaultdict(list)
         for x in j.get("items") or []:
             by[x["corp"]].append(x)
-        _C.update(items=by, drop={x["corp"] for x in j.get("drop_interim") or []}, net_bond={x["corp"] for x in j.get("net_bond") or []}, bor={x["corp"]: x for x in j.get("bor") or []}, drop_rating=j.get("drop_rating") or [], n=defaultdict(int), skip=[])
+        _C.update(items=by, drop={x["corp"] for x in j.get("drop_interim") or []}, net_bond={x["corp"] for x in j.get("net_bond") or []}, bor={x["corp"]: x for x in j.get("bor") or []}, drop_rating=j.get("drop_rating") or [], kpi_db=j.get("kpi_db") or [], n=defaultdict(int), skip=[])
     return _C
 
 
@@ -110,6 +110,7 @@ def apply_db(con):
     con.commit()
     try:
         _bond_db(con)
+        _kpi_db(con)
     except Exception as e:  # noqa
         print("[text_fix] 총차입금 다시 계산 실패:", repr(e), flush=True)
     try:
@@ -263,6 +264,48 @@ def _bond_db(con):
                 print(f"[text_fix] 총차입금 {cc} {fs} {y} {rc}: {(b0 or 0) / 1e8:,.1f}억 → {b1 / 1e8:,.1f}억", flush=True)
     con.commit()
     return n
+
+
+def _kpi_db(con):
+    """이자비용·현금·매출 등 fin_kpi 값을 공시 원문으로 바로잡음(2026-12-31). text_fix.json kpi_db = {corp, name, why, set:[[재무제표, 연도, 보고서, 칸, 지금 값, 고칠 값, 근거]]}.
+    지금 값이 적어 둔 값과 같을 때만 고치고(새 공시로 바뀌었으면 건너뜀), 그 값에서 나온 비율만 다시 계산한다. EBITDA·상각비·영업이익은 다루지 않음."""
+    n = 0; R = lambda a, b, m=100, p=1: round(a / b * m, p) if a is not None and b else None
+    for x in cfg()["kpi_db"]:
+        per = defaultdict(list)
+        for fs, y, rc, col, was, new, *_ in x["set"]:
+            per[(fs, y, rc)].append((col, was, new))
+        for (fs, y, rc), L in per.items():
+            cur = con.execute("SELECT * FROM fin_kpi WHERE corp_code=? AND fs_div=? AND bsns_year=? AND reprt_code=?", (x["corp"], fs, y, rc)); r = cur.fetchone()
+            if not r:
+                continue
+            o = dict(zip([c[0] for c in cur.description], tuple(r))); k = dict(o); ch = set()
+            for col, was, new in L:
+                v = o.get(col)
+                if (v is None) == (was is None) and (v is None or abs(v - was) <= 1):
+                    k[col] = new; ch.add(col)
+                elif not ((v is None) == (new is None) and (v is None or abs(v - new) <= 1)):
+                    cfg()["skip"].append((x["name"], f"{fs} {y} {rc} {col}", "심사DB 값이 바뀜"))
+            if not ch:
+                continue
+            if "int_exp" in ch:
+                k["int_src"] = None if k["int_exp"] is None else "이자지급(CF)" if "int_paid" in ch and k["int_paid"] == k["int_exp"] else "이자비용"
+                den = abs(k["int_exp"] or 0) + abs(k.get("hybrid_dist") or 0); c = k["ebitda"] / den if k.get("ebitda") is not None and den else None
+                k["interest_cover"] = round(c, 1) if c is not None and abs(c) < 1000 else None      # 이자가 몇십만원뿐이면 배수가 뜻이 없음
+            if ch & {"cash"} and k.get("borrowings") is not None:
+                k["net_borrowings"] = k["borrowings"] - (k["cash"] or 0); k["net_borrow_ratio"] = R(k["net_borrowings"], k.get("equity"))
+                k["nd_ebitda"] = R(k["net_borrowings"], k["ebitda"], 1) if (k.get("ebitda") or 0) > 0 else None
+            if "net_income" in ch:
+                k["net_margin"] = R(k["net_income"], k.get("revenue"))
+            if ch & {"cfo", "capex"} and k.get("cfo") is not None and k.get("capex") is not None:
+                k["fcf"] = k["cfo"] - k["capex"]
+            up = {c: v for c, v in k.items() if v != o[c]}
+            bf = json.dumps({c: o[c] for c in up}, ensure_ascii=False)
+            if not con.execute("SELECT 1 FROM text_fix_kpi WHERE corp_code=? AND fs_div=? AND bsns_year=? AND reprt_code=? AND before=?", (x["corp"], fs, y, rc, bf)).fetchone():
+                con.execute("INSERT INTO text_fix_kpi VALUES (?,?,?,?,?,datetime('now','localtime'))", (x["corp"], fs, y, rc, bf))
+            con.execute(f"UPDATE fin_kpi SET {', '.join(c + '=?' for c in up)} WHERE corp_code=? AND fs_div=? AND bsns_year=? AND reprt_code=?", (*up.values(), x["corp"], fs, y, rc)); n += 1
+    con.commit()
+    if n:
+        print(f"[text_fix] 이자비용·현금·매출 등 심사DB 값 고침 {n}개 기간", flush=True)
 
 
 @_log
