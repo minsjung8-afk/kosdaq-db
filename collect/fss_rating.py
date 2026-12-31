@@ -237,8 +237,12 @@ def run(corp_codes=None, years=3, resume=True, budget_min=None, only_if_running=
     """budget_min: 시간 예산(분, 기본 환경변수 RATING_BUDGET_MIN 또는 150)
     only_if_running: 야간 catchup용 — 최근 RESUME_DAYS일 안에 시작된 전수 조회가 덜 끝났을 때만 이어서(아니면 즉시 반환)"""
     con = con or connect()
+    cut = (date.today() - timedelta(days=RESUME_DAYS)).isoformat()
     if only_if_running:
-        st = con.execute("SELECT MIN(at) FROM fetch_log WHERE job='rating' AND status='ok' AND at >= date('now', ?)", (f"-{RESUME_DAYS} days",)).fetchone()[0]
+        # 2026-12-31: '최근 10일'이 날마다 밀려서, 전수 조회(1·15일)를 다 끝낸 뒤에도 10일 지난 회사가 매일 다시 대상이 됨(11일 내내 18~50분) → 이번 회차 시작일(1일 또는 15일)에 고정
+        t = date.today(); cyc = t.replace(day=15 if t.day >= 15 else 1)
+        cut = (cyc - timedelta(days=RESUME_DAYS)).isoformat()
+        st = con.execute("SELECT MIN(at) FROM fetch_log WHERE job='rating' AND status='ok' AND at >= ?", (cyc.isoformat(),)).fetchone()[0]
         if not st:
             print("[rating] 진행 중인 전수 조회 없음 — 건너뜀", flush=True)
             return 0
@@ -251,7 +255,7 @@ def run(corp_codes=None, years=3, resume=True, budget_min=None, only_if_running=
     if corp_codes:
         cs = [c for c in cs if c["corp_code"] in corp_codes]
     if resume:
-        done = {r[0] for r in con.execute("SELECT corp_code FROM fetch_log WHERE job='rating' AND status='ok' AND at >= date('now', ?)", (f"-{RESUME_DAYS} days",))}
+        done = {r[0] for r in con.execute("SELECT corp_code FROM fetch_log WHERE job='rating' AND status='ok' AND at >= ?", (cut,))}
         if done:
             cs = [c for c in cs if c["corp_code"] not in done]
             print(f"[rating] 최근 {RESUME_DAYS}일 내 완료 {len(done)}사 제외 → {len(cs)}사", flush=True)

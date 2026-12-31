@@ -67,6 +67,10 @@ def board(con, sample=14):
     row = lambda k, L, note, level="ok": {"k": k, "n": len(L), "note": note, "level": level, "examples": ex(L)}
     one = lambda sql, *a: (lambda r: r[0] if r else None)(_try(con, sql, a))
     S = stale_map(con); out = []
+    try:                                       # 2026-12-31: 밤 작업에서 며칠째 못 돈 단계(비상장 추가가 7일 밀린 것을 아무도 몰랐음)
+        out.append(__import__("night").board_row(con))
+    except Exception as e:  # noqa
+        print("[health] 밤 작업 현황 실패:", e, flush=True)
     out.append(row("최신 정기보고서의 재무 미반영", [(c, v["report_nm"]) for c, v in S.items() if v["fin"]], "DART에 더 최신 분기·반기·사업보고서가 있는데 재무가 옛 기간인 회사. 매일 밤 다시 받음(재무 API에 없는 보고서는 원문으로)"))
     out.append(row("주석(차입금·우발채무)이 옛 보고서", [(c, v["notes_nm"] or "") for c, v in S.items() if v["notes"] and not v["fin"]], "재무는 최신인데 주석 원문이 이전 보고서 기준인 회사. 매일 밤 다시 받음"))
     out.append(row("상각비(EBITDA) 보류", [(r[0], f"{r[1]} {r[2]} {r[3]}") for r in _all(con, "SELECT corp_code, bsns_year, reprt_code, fs_div FROM da_hold")], "새 값이 크게 달라 사람 확인 전까지 직전 값을 유지하는 칸"))

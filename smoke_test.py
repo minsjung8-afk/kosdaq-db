@@ -296,3 +296,57 @@ _mz2.latest_periodic_report, _mz2.fetch_document_xml, _mz2.extract_outstanding =
 print("[OK] 메자닌 원장: 공시 7종 읽기, 잔액 계산 13사례, 이어서 채우기")
 
 common.DB_PATH.unlink()
+
+# 밤 작업 시간 배분(collect/night.py, 2026-12-31)
+import re as _re2, sqlite3 as _sq, night  # noqa
+from datetime import datetime as _DT  # noqa
+_js = (ROOT / "worker" / "scheduler.js").read_text(encoding="utf-8")
+_js = _js[_js.index("const TABLE = ["):]; _js = _js[:_js.index("];")]
+_tab = []
+for _ln in _js.splitlines():
+    _m = _re2.match(r"\s*\{(.+?)\}", _ln)
+    if _m:
+        _tab.append(eval("{" + _re2.sub(r"(\w+):", r'"\1":', _m[1]) + "}"))
+_key = lambda L: sorted(repr(sorted(x.items())) for x in L)
+assert _key(_tab) == _key(night.TABLE), "scheduler.js와 night.TABLE이 다름"
+_k = lambda *a: _DT(*a, tzinfo=night.KST)
+assert round(night.minutes_left(_k(2026, 12, 31, 0, 12))) == 181 and night.next_job(_k(2026, 12, 31, 0, 12))[1] == "verify"
+assert night.next_job(_k(2027, 1, 1, 4, 5))[1] == "rating" and night.next_job(_k(2027, 1, 5, 4, 5))[1] == "daily" and night.next_job(_k(2027, 4, 5, 4, 5))[1] == "biz"
+assert night.next_job(_k(2027, 1, 2, 4, 5))[0].hour == 10      # 토요일은 07:00 daily 없음(2일 10:00 fin)
+
+
+class _Clk:
+    t = 0.0
+    def __call__(self): return self.t
+
+
+def _night(c, names, secs, t, resume=False):
+    ck = _Clk(); p = night.Plan(c, names, resume=resume, t=t, clock=ck)
+    for n in p.order:
+        if p.start(n):
+            s = secs.get(n, 0)
+            ck.t += min(s, p.budget(s)) if n in ("audit_add", "da_backfill", "da_direct", "hybrid_out") else s
+            p.end(n)
+    return p, ck.t
+
+
+_c = _sq.connect(":memory:")
+_names = ["periodic", "kpi", "invest"] + list(night.TAIL)
+_p, _t = _night(_c, _names, {"periodic": 600, "kpi": 1800, "invest": 1600, "audit_add": 3750, "da_backfill": 5400, "da_direct": 3000, "price_backfill": 300}, _k(2026, 12, 31, 0, 12))
+assert not night.leftover(_c, "2026-12-31") and _t <= _p.limit, (_t / 60, night.leftover(_c, "2026-12-31"))
+# 앞 단계가 아주 길어진 밤: 남은 시간 안에서만 돌고, 못 돈 단계는 verify 뒤 이어하기 → 그래도 남으면 다음 밤 먼저
+_c = _sq.connect(":memory:")
+_p, _t = _night(_c, _names, {"periodic": 6000, "kpi": 4700}, _k(2026, 12, 31, 0, 12))
+_left = night.leftover(_c, "2026-12-31")
+assert "audit_add" in _left and "periodic" not in _left
+assert night.resume_line(_c, _k(2026, 12, 31, 4, 0)) == "--hop 1 --steps 'catchup:--type 이어하기'"
+assert night.resume_line(_c, _k(2026, 12, 31, 6, 20)) is None and night.resume_line(_c, _k(2026, 12, 31, 14, 0)) is None
+_p2, _t2 = _night(_c, _names, {"audit_add": 3750}, _k(2026, 12, 31, 4, 5), resume=True)
+assert set(_p2.order) == set(_left) and not night.leftover(_c, "2026-12-31") and night.resume_line(_c, _k(2026, 12, 31, 5, 0)) is None
+_c = _sq.connect(":memory:"); night.ensure(_c)
+for _d in (28, 29, 30):
+    for _n in _names:
+        night.mark(_c, f"2026-12-{_d}", _n, "time" if _n in ("audit_add", "price_backfill") and not (_n == "price_backfill" and _d == 28) else "ok")
+assert [x[:2] for x in night.alerts(_c)] == [("audit_add", 3)] and night.board_row(_c)["n"] == 1
+assert night.arrange(_names, _c)[:5] == ["periodic", "kpi", "invest", "audit_add", "price_backfill"]
+print("[OK] 밤 작업: 스케줄표 일치 · 마감 전 종료 · 못 돈 단계 이어하기/다음 밤 우선 · 사흘 밀리면 알림")
