@@ -32,7 +32,8 @@
     const C=d&&d.chk; if(!C) return 0; const doc=el.nodeType===9?el:el.ownerDocument, hit={};
     if(!doc.getElementById('ckcss')){ const s=doc.createElement('style'); s.id='ckcss'; s.textContent=CSS; (doc.head||doc.documentElement).appendChild(s); }
     const add=(ref,fs)=>{ const n=doc.createElement('div'); n.className='ckn'; n.innerHTML=note(C,fs); ref.insertAdjacentElement('afterend',n); };
-    el.querySelectorAll('.fsv[data-fs] table,[data-ibk] table').forEach(t=>table(t,C,(t.closest('[data-fs]')||t.closest('[data-ibk]')).dataset.fs||t.closest('[data-ibk]').dataset.ibk,hit));      // 회사 화면
+    el.querySelectorAll('.fsv[data-fs] table,.ibkfs[data-fs] table').forEach(t=>table(t,C,t.closest('[data-fs]').dataset.fs,hit));      // 회사 화면
+    const f0=[...el.querySelectorAll('.fsv[data-fs]')].find(v=>[...v.querySelectorAll('tr')].some(r=>r.cells[0]&&row(txt(r.cells[0]))==='borrowings')); if(f0){ let z=f0; while(z.nextElementSibling&&z.nextElementSibling.classList.contains('fsv')) z=z.nextElementSibling; add(z); }
     let last=null; el.querySelectorAll('h3').forEach(h=>{ const m=txt(h).match(/^(별도|연결) 기준/); if(!m) return; const fs=m[1]==='별도'?'OFS':'CFS'; let b=h.nextElementSibling; if(!b||!b.querySelector('table')) return; b.querySelectorAll('table').forEach(t=>table(t,C,fs,hit)); last=b; });   // 요약·상세자료 재무표
     if(last) add(last);
     el.querySelectorAll('table').forEach(t=>{ const f=t.rows[0]&&t.rows[0].cells[0]&&txt(t.rows[0].cells[0]).match(/^(별도|연결)(?=$| ?\()/); if(f) table(t,C,f[1]==='별도'?'OFS':'CFS',hit); });                    // 차입금 추이 표
