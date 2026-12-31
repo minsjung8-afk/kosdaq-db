@@ -28,7 +28,9 @@ TAIL = {"audit_add": 20, "da_backfill": 10, "da_direct": 10, "da_ai": 1, "hk": 1
 LABEL = {"audit_add": "비상장사 추가", "da_backfill": "과거 상각비 보강", "da_direct": "상각비 원문 보강", "da_ai": "상각비 AI 판독", "hk": "증권사 리포트 목록",
          "hybrid_out": "신종자본증권 잔액", "da": "상각비(XBRL)", "da_notes": "상각비 주석", "audit_scan": "감사보고서 회사 찾기", "price_backfill": "과거 시세 보강",
          "periodic": "새 정기보고서", "mezz": "메자닌", "mezz_ledger": "메자닌 상환 공시", "biz": "사업내용", "summarize": "사업내용 요약", "fin": "연간 재무",
-         "quarters": "분기 재무", "kpi": "재무지표 재계산", "notes": "주석 원문", "review_points": "심사 포인트", "dividend": "배당", "invest": "타법인 출자"}
+         "quarters": "분기 재무", "kpi": "재무지표 재계산", "notes": "주석 원문", "review_points": "심사 포인트", "dividend": "배당", "invest": "타법인 출자",
+         "periodic_gap": "빠진 보고서 찾기", "audit_fix": "감사의견", "review": "검토의견", "rating_delta": "새 신용평가서", "rating_resume": "신용등급 전수 조회", "rating_guar": "보증부 등급 확인",
+         "rating_valid": "등급 유효기간", "fin_ofs": "별도 재무", "fin_yoy": "전년 동기 재무", "short_fy": "단기 결산 리츠", "newlist_fill": "신규 상장사 채우기", "ifsr": "보험사 등급"}
 WHY = {"time": "시간 부족", "cut": "중간에 끊김", "run": "중간에 끊김", "wait": "시작 못 함", "quota": "DART 한도", "error": "오류"}
 
 
