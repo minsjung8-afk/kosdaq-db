@@ -36,6 +36,10 @@ for x in json.load(open("tools/detail_src.json", encoding="utf-8")):
         if x.get("check"):
             L = [r for r in rows(x["corp"], "A")]; LOG.append(x["name"] + " 정기보고서: " + ", ".join(r["report_nm"] + " " + r["rcept_no"] for r in L[:4]))
             if L: todo = [("p", L[0]["rcept_no"])]
+        if x.get("find"):                                      # 메자닌 발행결정 공시 찾기(발행일 앞뒤). 정정 포함 최신 것
+            j = json.loads(get("list.json", corp_code=x["corp"], bgn_de=x["find"][0], end_de=x["find"][1], page_count=100))
+            L = [r for r in (j.get("list") or []) if any(w in r["report_nm"].replace(" ", "") for w in ("전환사채", "신주인수권부사채", "교환사채", "종류주식")) and "결정" in r["report_nm"]]
+            LOG.append(x["name"] + " 찾음: " + ", ".join(r["report_nm"].strip() + " " + r["rcept_no"] for r in L[:8])); todo = [("p", r["rcept_no"]) for r in L[:4]]
         for tag, rc in todo: LOG.append(f'{x["code"]} {x["name"]} {tag} {rc} {doc(x["code"], tag, rc)}')
     except Quota as e: LOG.append(f"중단: {e} ({x['name']}부터)"); break
     except Exception as e: LOG.append(f'{x["name"]} 실패: {type(e).__name__} {e}')

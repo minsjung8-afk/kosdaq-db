@@ -17,7 +17,7 @@ jobs:
       - name: fetch
         env:
           DART_API_KEY: ${{ secrets.DART_API_KEY }}
-          MAX_CALLS: "90"
+          MAX_CALLS: "300"
         run: python tools/detail_src.py
       # 받은 원문에서 표와 본문만 남겨 detail-out 브랜치에 저장(강제 푸시 없음). 산출물 내려받기가 자주 실패해 한 작업 안에서 이어 함
       - run: python3 tools/detail_out.py src /tmp/out
@@ -27,7 +27,7 @@ jobs:
           cd /tmp/w; git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           mkdir -p dart; cp /tmp/out/*.xz dart/
           git add dart; git diff --cached --quiet || git commit -q -m "상세자료용 공시 원문(표와 본문만, 압축)"
-          git push -q origin HEAD:refs/heads/detail-out
+          git push -q origin HEAD:refs/heads/detail-out || { git fetch -q --unshallow origin detail-out; git rebase -q origin/detail-out 2>/dev/null || git rebase -q FETCH_HEAD; git push -q origin HEAD:refs/heads/detail-out; }
         env:
           GH: ${{ github.token }}
       - uses: actions/upload-artifact@v4
