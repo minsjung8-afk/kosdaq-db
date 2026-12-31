@@ -347,6 +347,9 @@ def _no(): raise RuntimeError('시험: DART 키 없음')
 common.api_key = _no; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')""", _me, "catchup"] + (["--type", "이어하기"] if _i == 2 else []), env=_env, cwd=str(Path(_me).parent), check=False)
                 import night
                 print(f"[시험] {_i}회차 뒤 못 끝낸 단계: {night.leftover(con, night.now_kst().date().isoformat())}", flush=True)
+            import text_fix as _tfx, build_site as _bs
+            print("[시험] 처음 수록된 날:", [tuple(r) for r in con.execute("SELECT first_seen, COUNT(*) FROM company_seen GROUP BY 1 ORDER BY 1 DESC LIMIT 4")], flush=True)
+            print("[시험] 밤 작업 뒤 다시 고칠 것(0이어야 함):", _tfx.apply_db(con), flush=True)
             _sp.run([sys.executable, _me, "site"], env=_env, check=False, stdout=_sp.DEVNULL)
             _q = _j.loads((Path(_me).parent / "site/data/dq.json").read_text(encoding="utf-8"))
             print("[시험] 점검 화면:", _j.dumps(_q["health"]["rows"][0], ensure_ascii=False), flush=True)
@@ -700,11 +703,14 @@ common.api_key = _no; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_n
                  ("price_backfill", lambda: __import__("prices").backfill(pairs, start="2011-01-01", max_calls=1500))]   # 과거 시세(최근→과거, 시장별 1,500콜/일): 2011년까지(2026-10-23 사용자 요청) — KRX는 연속 호출 수백 건 후 차단되므로 야간 분할
         _by = dict(steps)
         plan = _P["v"] = night.Plan(con, [n for n, _ in steps], resume=a.type == night.RESUME_ARG)
-        def _guard():                         # 2026-12-31: 단계마다 하던 사이트 반영(12번 × 5~8.5분)은 없애고, 그 안에 있던 상각비 급변 점검만 같은 자리에서 그대로
-            try:
-                con.commit(); __import__("da_guard").check(con)
-            except Exception as e:  # noqa
-                print(f"[da_guard] 점검 실패: {e}", flush=True)
+        def _guard():                         # 2026-12-31: 단계마다 하던 사이트 반영(12번 × 5~8.5분)은 없애고, 그때 DB에 함께 남던 일만 같은 자리에서 그대로
+            for nm, f in (("상각비 급변 점검", lambda: __import__("da_guard").check(con)),
+                          ("원문 대조로 고친 값 다시 적용", lambda: __import__("text_fix").apply_db(con)),      # KPI 재계산이 되돌린 총차입금 등
+                          ("처음 수록된 날 기록", lambda: __import__("build_site").mark_seen(con))):
+                try:
+                    con.commit(); f()
+                except Exception as e:  # noqa
+                    print(f"[night] {nm} 실패: {e}", flush=True)
         for name in plan.order:
             if common.QUOTA_HIT and name not in ("price_backfill", "kpi", "summarize"):      # DART 한도 도달 시 DART 단계만 건너뜀(kpi 재계산·KRX 시세 백필은 진행)
                 print(f"[catchup] DART 한도 도달 — {name} 건너뜀(내일)", flush=True); night.mark(con, plan.dt, name, "quota"); continue

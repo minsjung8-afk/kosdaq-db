@@ -1083,6 +1083,17 @@ def _ol_score(outlook, watch):
     return None
 
 
+def mark_seen(con):
+    """회사별 처음 수록된 날. 사이트 빌드는 DB 업로드 뒤에 돌아 여기서만 적으면 남지 않으므로, 밤 작업(catchup)도 저장 전에 부름(2026-12-31)"""
+    from datetime import date
+    con.execute("CREATE TABLE IF NOT EXISTS company_seen (corp_code TEXT PRIMARY KEY, first_seen TEXT)")
+    ccs = [r[0] for r in con.execute("SELECT corp_code FROM company")]
+    if not con.execute("SELECT 1 FROM company_seen LIMIT 1").fetchone():      # 첫 빌드: 기존 회사는 기준선(신규로 표시하지 않음)
+        con.executemany("INSERT OR IGNORE INTO company_seen VALUES (?, '2000-01-01')", [(cc,) for cc in ccs])
+    con.executemany("INSERT OR IGNORE INTO company_seen VALUES (?, ?)", [(cc, date.today().isoformat()) for cc in ccs])
+    con.commit()
+
+
 def _updates(con, index, days=14):
     """data/updates.json — 날짜별 업데이트 소식: 기능·수정(updates_manual.json) + 새 정기보고서 반영 + 신용등급 변동 + 신규 수록 회사"""
     from datetime import date, timedelta
@@ -1114,11 +1125,7 @@ def _updates(con, index, days=14):
         if dt >= cut:
             day(dt)["ratings"].append({"code": sc, "name": nm, "agency": ag, "from": a, "to": b, "kind": kind})
     try:
-        con.execute("CREATE TABLE IF NOT EXISTS company_seen (corp_code TEXT PRIMARY KEY, first_seen TEXT)")
-        if not con.execute("SELECT 1 FROM company_seen LIMIT 1").fetchone():      # 첫 빌드: 기존 회사는 기준선(신규로 표시하지 않음)
-            con.executemany("INSERT OR IGNORE INTO company_seen VALUES (?, '2000-01-01')", [(cc,) for cc in by_cc])
-        con.executemany("INSERT OR IGNORE INTO company_seen VALUES (?, ?)", [(cc, today.isoformat()) for cc in by_cc])
-        con.commit()
+        mark_seen(con)
         for cc, dt in con.execute("SELECT corp_code, first_seen FROM company_seen WHERE first_seen >= ?", (cut,)):
             sc = by_cc.get(cc)
             if sc in names:
