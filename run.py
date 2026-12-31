@@ -635,8 +635,8 @@ common.api_key = _no; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_n
         _P = {}                               # 단계 목록이 다 만들어진 뒤 night.Plan이 들어감(단계 함수는 실행될 때 읽음)
         def _budget(want_sec, floor_min=10):   # 2026-12-31: 남은 시간에서 뒤 단계 몫을 떼고 배정(collect/night.py)
             return _P["v"].budget(want_sec)
-        def _audit_add_guarded():   # 2026-12-31: 80분이 안 남으면 통째로 건너뛰던 것 → 남은 시간만큼 곳수를 줄여서 매일 조금이라도(실측 250사 50~60분, 1사 15초로 잡음)
-            n = min(250, _budget(3750) // 15)
+        def _audit_add_guarded():   # 2026-12-31: 80분이 안 남으면 통째로 건너뛰던 것 → 남은 시간만큼 곳수를 줄여서 매일 조금이라도(실측 250사 50분·71분, 1사 18초로 잡음)
+            n = min(250, _budget(4500) // 18)
             if n < 40:
                 raise night.Later(f"{n}사분 시간뿐")
             _audit_add(n=n)
