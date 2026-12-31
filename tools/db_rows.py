@@ -16,6 +16,9 @@ for sc in C:
     kpi = [dict(zip(cols, x)) for x in con.execute("SELECT * FROM fin_kpi WHERE corp_code=? AND bsns_year>='2023'", (cc,))]
     rt = con.execute("SELECT agency, target_type, disc_dt, grade, target, fetched_at FROM credit_rating WHERE corp_code=?", (cc,)).fetchall()
     out[sc] = {"corp": list(r), "raw": raw, "kpi": [{k: v for k, v in x.items() if v is not None} for x in kpi], "rating": rt}
+# 재무상태표에 '우선주 … 부채' 줄이 있는 모든 회사(총차입금 기준을 한결같이 맞추기 위한 목록)
+out["_rcps"] = con.execute("""SELECT f.corp_code, c.stock_code, c.corp_name, f.bsns_year, f.reprt_code, f.fs_div, f.account_id, f.account_nm, f.thstrm_amount, f.ord FROM fin_raw f LEFT JOIN company c ON c.corp_code=f.corp_code
+    WHERE f.bsns_year>='2023' AND f.sj_div='BS' AND f.thstrm_amount IS NOT NULL AND f.thstrm_amount<>0 AND f.account_nm LIKE '%우선주%' AND (f.account_nm LIKE '%부채%' OR f.account_id LIKE '%iab%' OR f.account_nm LIKE '%상환%')""").fetchall()
 b = base64.b64encode(gzip.compress(json.dumps(out, ensure_ascii=False).encode(), 9)).decode()
 n = 4000
 print("크기", len(b), flush=True)
