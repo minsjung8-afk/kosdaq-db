@@ -336,6 +336,21 @@ def main():
                 import build_site
                 build_site.build()
                 mezz_ledger.sample(build_site.SITE, a.codes)
+        elif a.type == "밤작업시험":                      # 2026-12-31: 밤 작업(catchup)을 복사본 DB로 끝까지 — DART·유료 AI·배포 키를 빼고, 결과 DB는 저장·배포하지 않음
+            import os as _o, subprocess as _sp, json as _j
+            _env = {k: v for k, v in _o.environ.items() if k not in ("ANTHROPIC_API_KEY", "CLOUDFLARE_API_TOKEN", "DART_API_KEY")}
+            con.commit()
+            _me = str(Path(__file__).resolve())
+            for _i in (1, 2):                               # 1회차 = 00:10 밤 작업, 2회차 = verify 뒤 이어하기
+                _sp.run([sys.executable, "-c", """import sys, runpy, common
+def _no(): raise RuntimeError('시험: DART 키 없음')
+common.api_key = _no; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')""", _me, "catchup"] + (["--type", "이어하기"] if _i == 2 else []), env=_env, cwd=str(Path(_me).parent), check=False)
+                import night
+                print(f"[시험] {_i}회차 뒤 못 끝낸 단계: {night.leftover(con, night.now_kst().date().isoformat())}", flush=True)
+            _sp.run([sys.executable, _me, "site"], env=_env, check=False, stdout=_sp.DEVNULL)
+            _q = _j.loads((Path(_me).parent / "site/data/dq.json").read_text(encoding="utf-8"))
+            print("[시험] 점검 화면:", _j.dumps(_q["health"]["rows"][0], ensure_ascii=False), flush=True)
+            print("[시험] 업데이트 소식:", _j.dumps(_j.loads((Path(_me).parent / "site/data/updates.json").read_text(encoding="utf-8"))[0]["notes"], ensure_ascii=False), flush=True)
         else:
             import unlisted
             unlisted.run(years=(a.years[0] if a.years else 3), max_pages=a.max_pages, ttype=a.type)
@@ -616,13 +631,16 @@ def main():
             subprocess.run([sys.executable, str(Path(__file__).resolve()), "unlisted_add", "--type", "감사보고서", "--limit", str(n), "--min-equity", str(min_eq)],
                            env={**_os.environ, "KOSDAQ_IN_CHAIN": "1"}, check=False)
         import os as _os
-        _t0 = __import__("time").time(); _LIMIT = 200 * 60   # 워크플로 수집 단계 상한(collect.yml timeout 200m)과 맞춤
-        _remain = lambda: _LIMIT - (__import__("time").time() - _t0)
-        def _budget(want_sec, floor_min=10):   # 남은 시간 안에서만 예산 배정(상한 10분 전까지) — 2026-11-23: catchup이 mezz에서 200분 강제 종료(exit 137)된 뒤 순서·예산 재배치
-            return max(0, min(want_sec, int(_remain()) - floor_min * 60))
-        def _audit_add_guarded():   # 비상장 추가는 하위 프로세스라 INT로 못 멈춤 → 남은 시간 80분 미만이면 오늘은 건너뜀(내일 이어감)
-            if _remain() < 80 * 60: print(f"[catchup] audit_add 건너뜀 — 남은 시간 {int(_remain()//60)}분 < 80분(내일)", flush=True); return
-            _audit_add()
+        import night
+        _P = {}                               # 단계 목록이 다 만들어진 뒤 night.Plan이 들어감(단계 함수는 실행될 때 읽음)
+        def _budget(want_sec, floor_min=10):   # 2026-12-31: 남은 시간에서 뒤 단계 몫을 떼고 배정(collect/night.py)
+            return _P["v"].budget(want_sec)
+        def _audit_add_guarded():   # 2026-12-31: 80분이 안 남으면 통째로 건너뛰던 것 → 남은 시간만큼 곳수를 줄여서 매일 조금이라도(실측 250사 50~60분, 1사 15초로 잡음)
+            n = min(250, _budget(3750) // 15)
+            if n < 40:
+                raise night.Later(f"{n}사분 시간뿐")
+            _audit_add(n=n)
+            common.BASE = con.execute("SELECT COALESCE(SUM(calls),0) FROM dart_usage WHERE dt=? AND COALESCE(run_id,'')<>?", (_kst_today(), _RUN_ID)).fetchone()[0]   # 하위 프로세스가 쓴 DART 호출도 한도 계산에
         # 2026-11-23 순서 변경(사용자 승인): 상장사 일일 핵심(mezz·biz·summarize·rating·fin·quarters·notes·invest) 먼저 → 재개 가능한 비상장 추가(audit_add)·과거 보강(da_*)은 남는 시간에.
         #   11-22 밤 실측: periodic 4분 → audit_add 90분 → da_backfill 70분 → … mezz 32분+에서 200분 상한 강제 종료, 뒤 단계 전부 미실행.
         # 2026-11-24(사용자 승인): 정기보고서(XBRL)를 내지 않는 감사보고서-only 비상장사(약 2,900사)를 mezz·fin·quarters·notes·invest 대상에서 제외.
@@ -680,27 +698,33 @@ def main():
                  ("da_notes", lambda: __import__("notes_v2").run(con=con)),   # XBRL에 없는 상각비는 주석 변동표에서(2026-10-24)   # 상각비(XBRL) — 건당 수초로 느려 분기·주석·요약 뒤로(2026-10-23)
                  ("audit_scan", lambda: __import__("audit_filers").run()),   # 감사보고서만 내는 비상장 500억↑ 선별 — 남는 한도로 매일 이어감(2026-10-29 사용자 요청)
                  ("price_backfill", lambda: __import__("prices").backfill(pairs, start="2011-01-01", max_calls=1500))]   # 과거 시세(최근→과거, 시장별 1,500콜/일): 2011년까지(2026-10-23 사용자 요청) — KRX는 연속 호출 수백 건 후 차단되므로 야간 분할
-        import os as _os
-        _cont = Path(__file__).resolve().with_name("continue.txt")
-        if a.hop < 8 and not _os.environ.get("KOSDAQ_IN_CHAIN"):   # 시작 시 미리 기록 → 170분 제한으로 중간에 끊겨도 워크플로가 catchup을 자동 재실행(정상 완료 시 삭제)
-            _cont.write_text(f"--hop {a.hop + 1} --steps catchup", encoding="utf-8")
-        for name, fn in steps:
-            if common.QUOTA_HIT and name not in ("price_backfill", "kpi", "summarize"):      # DART 한도 도달 시 DART 단계만 건너뜀(kpi 재계산·KRX 시세 백필은 진행)
-                print(f"[catchup] DART 한도 도달 — {name} 건너뜀(내일)", flush=True); continue
-            print(f"[catchup] {name} 시작", flush=True)
+        _by = dict(steps)
+        plan = _P["v"] = night.Plan(con, [n for n, _ in steps], resume=a.type == night.RESUME_ARG)
+        def _guard():                         # 2026-12-31: 단계마다 하던 사이트 반영(12번 × 5~8.5분)은 없애고, 그 안에 있던 상각비 급변 점검만 같은 자리에서 그대로
             try:
-                fn()
-            except KeyboardInterrupt:        # 170분 제한(timeout INT) → 커밋·사이트 반영 후 다음 실행에서 catchup 이어하기(단계별 미수집분만 수집하므로 재개 가능)
-                con.commit(); print(f"[catchup] 제한 시간 도달 — {name} 중단, 다음 실행에서 자동 이어하기", flush=True)
-                publish(f"catchup {name} 부분")
-                break
+                con.commit(); __import__("da_guard").check(con)
             except Exception as e:  # noqa
-                print(f"[catchup] {name} 오류: {e}", flush=True)
-            if name in ("periodic", "audit_add", "biz", "summarize", "fin", "fin_ofs", "fin_yoy", "da", "da_notes", "quarters", "invest", "notes"):    # 단계가 끝날 때마다 사이트 반영
-                con.commit(); publish(f"catchup {name}")
-        else:   # 모든 단계 정상 완료 → 이어하기 불필요
-            if _cont.exists() and not _os.environ.get("KOSDAQ_IN_CHAIN"):
-                _cont.unlink()
+                print(f"[da_guard] 점검 실패: {e}", flush=True)
+        for name in plan.order:
+            if common.QUOTA_HIT and name not in ("price_backfill", "kpi", "summarize"):      # DART 한도 도달 시 DART 단계만 건너뜀(kpi 재계산·KRX 시세 백필은 진행)
+                print(f"[catchup] DART 한도 도달 — {name} 건너뜀(내일)", flush=True); night.mark(con, plan.dt, name, "quota"); continue
+            if not plan.start(name):
+                continue
+            print(f"[catchup] {name} 시작", flush=True)
+            _c0 = common.CALLS
+            try:
+                _by[name]()
+                con.commit(); plan.end(name, "ok", common.CALLS - _c0)
+            except KeyboardInterrupt:        # 200분 상한(timeout INT)까지 온 경우: 커밋하고 끝냄 → verify 뒤 이어하기가 남은 단계를 받음
+                con.commit(); plan.end(name, "cut", common.CALLS - _c0); print(f"[catchup] 제한 시간 도달 — {name} 중단", flush=True)
+                break
+            except night.Later as e:
+                print(f"[catchup] {name} 다음으로 미룸 — {e}", flush=True); plan.end(name, "time", 0, e)
+            except (Exception, SystemExit) as e:  # noqa
+                print(f"[catchup] {name} 오류: {e}", flush=True); plan.end(name, "error", common.CALLS - _c0, e)
+            if name in ("periodic", "audit_add", "biz", "summarize", "fin", "fin_ofs", "fin_yoy", "da", "da_notes", "quarters", "invest", "notes"):
+                _guard()
+        plan.report()
     if a.job in ("price", "all"):
         import prices
         prices.run(pairs, a.year, start=a.start, markets=a.market)
@@ -1500,6 +1524,14 @@ def main():
     elif a.job == "verify":   # 2026-11-20 사용자 결정: 하루 20사 원문 대조 — 정정·단위만 자동 보완, 나머지 승인 큐(dq 페이지). 매일 03:30 스케줄(worker)
         import verify as _vf
         _vf.run(con, n=a.limit or 20, codes=a.codes, dry=a.dry_run)
+        try:                                 # 2026-12-31: 밤 작업(00:10)이 시간 때문에 못 끝낸 단계를 이어서 — 예전엔 catchup이 끊길 때마다 이 verify가 대기 중이라 이어하기가 늘 생략됐음
+            import night
+            _r = night.resume_line(con) if not (a.codes or a.dry_run) else None
+            if _r:
+                Path(__file__).resolve().with_name("continue.txt").write_text(_r, encoding="utf-8")
+                print(f"[night] 못 끝낸 단계 이어하기 예약: {', '.join(night.leftover(con, night.now_kst().date().isoformat()))}", flush=True)
+        except Exception as e:  # noqa
+            print(f"[night] 이어하기 판단 실패: {e}", flush=True)
     elif a.job == "rawdump" and a.type == "배당":   # 2026-11-20 사용자 '배당률도 보여줘(작년 기준)': DART 정형 API alotMatter(배당에 관한 사항) 1콜/사 → 주당 현금배당금·현금배당수익률·배당성향 3개년 + 현재가 기준 수익률 출력(DB 변경 없음)
         from common import dart_get as _dg
         yr = str(a.year - 1)
@@ -2141,7 +2173,7 @@ def main():
             try:
                 while p.poll() is None:
                     time.sleep(15)
-                    if time.time() - last >= EVERY:
+                    if nm != "catchup" and time.time() - last >= EVERY:   # 2026-12-31: 밤 작업은 끝에 워크플로가 한 번만 반영
                         publish(f"{nm} 진행 중"); last = time.time()
             except KeyboardInterrupt:          # 170분 제한(timeout INT) → 하위 작업도 정리하고 종료(이후 단계는 워크플로가 저장·배포)
                 save_continue(steps[si:])
@@ -2151,7 +2183,8 @@ def main():
                 except Exception:  # noqa
                     p.kill()
                 raise
-            publish(f"{nm} 완료")
+            if nm != "catchup":
+                publish(f"{nm} 완료")
     if a.job == "rating_fix":                 # 신용등급 계열사 혼입 정정(완전일치 재조회, 등급 보유사만 ~10분)
         import fss_rating
         if a.new_only:                        # 2026-11-24: --new-only = 영문이 섞인 이름인데 등급 행이 없는 회사를 한글 음역으로 재조회(SGC에너지 → 에스지씨에너지)

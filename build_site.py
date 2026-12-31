@@ -1125,6 +1125,12 @@ def _updates(con, index, days=14):
                 day(dt)["new"].append([sc, names[sc]])
     except Exception as e:  # noqa
         print("[site] 업데이트 소식 — 신규 수록 집계 실패:", e)
+    try:                                       # 2026-12-31: 밤 작업 단계가 사흘 넘게 밀리면 업데이트 소식 맨 위에도 알림
+        import night
+        for st, n, w in night.alerts(con):
+            day(today.isoformat())["notes"].insert(0, f"점검 필요: 밤 작업의 '{night.LABEL.get(st, st)}' 단계가 {n}일째 못 돌았습니다({night.WHY.get(w, w)})")
+    except Exception as e:  # noqa
+        print("[site] 업데이트 소식 — 밤 작업 알림 실패:", e)
     rows = []
     for d in sorted(out, reverse=True):
         x = out[d]
