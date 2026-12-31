@@ -12,6 +12,27 @@ except Exception as e:  # noqa
     print("보류 적용 실패", e)
 B._safe(lambda: T.apply_db(con)); B.IND_STATS = B._industry_stats(con); B.UNIT_FIX = []
 FXC = {r[0]: r[1] for r in con.execute("SELECT corp_code, currency FROM fin_currency WHERE currency IS NOT NULL AND currency != 'KRW'")}
+if J.get("find"):      # 요약자료 글에서 어색한 표현이 든 글만 찾아 찍기(읽기만 함)
+    import re
+    rx = re.compile(J["find"]); O = []; N = [0, 0]
+    def walk(o, p):
+        if isinstance(o, str): yield p, o
+        elif isinstance(o, dict):
+            for k, v in o.items(): yield from walk(v, p + [k])
+        elif isinstance(o, list):
+            for i, v in enumerate(o): yield from walk(v, p + [i])
+    nm = {r[0]: (r[1], r[2]) for r in con.execute("SELECT corp_code, stock_code, corp_name FROM company")}
+    seen = set()
+    for i, (at, sql) in enumerate((("business", "SELECT corp_code, summary_json FROM business ORDER BY bsns_year DESC"), ("review", "SELECT corp_code, json FROM review_points"))):
+        for cc, js in con.execute(sql):
+            if not js or (at, cc) in seen: continue
+            seen.add((at, cc)); N[i] += 1
+            for p, t in walk(json.loads(js), []):
+                if rx.search(t): O.append([cc, *nm.get(cc, ("", "")), at, p, t])
+    print("글 있는 회사", N, "찾은 글", len(O))
+    b = base64.b64encode(gzip.compress(json.dumps(O, ensure_ascii=False).encode(), 9)).decode()
+    for i in range((len(b) + 3999) // 4000): print(f"@@TERMS:{i:05d}:{b[i*4000:i*4000+4000]}", flush=True)
+    sys.exit()
 skip = set(J["skip"]); C = [dict(c) for c in B.q(con, "SELECT * FROM company")]
 rev = {r[0]: r[1] for r in con.execute("SELECT corp_code, MAX(revenue) FROM fin_kpi WHERE reprt_code='11011' AND bsns_year=(SELECT MAX(bsns_year) FROM fin_kpi WHERE reprt_code='11011') GROUP BY corp_code")}
 L = [c for c in C if not c.get("delisted_dt") and "코스닥" in str(c.get("market")) + ("코스닥" if "KOSDAQ" in str(c.get("market")).upper() else "")]
