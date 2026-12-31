@@ -1,0 +1,26 @@
+name: rule-test
+# 수집 규칙 고칠 안 시험(2026-12-31): 백업 DB를 읽기만 해서 옛 규칙과 새 규칙의 값을 견준다. DART 호출·DB 저장·사이트 빌드·배포 없음
+on:
+  push:
+    branches: [claude/collect-rules]
+    paths: ["tools/rule_*", ".github/workflows/rule-test.yml"]
+permissions: { contents: read }
+jobs:
+  rule:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: read
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_EP: https://${{ secrets.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          aws s3 cp "s3://$R2_BUCKET/kosdaq.db.gz" kosdaq.db.gz --endpoint-url "$R2_EP" --only-show-errors
+          gunzip -f kosdaq.db.gz && python3 tools/rule_unit.py && python3 tools/rule_test.py kosdaq.db

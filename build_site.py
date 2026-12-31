@@ -368,6 +368,14 @@ def _compact_prices(rows, cut):
     if cur: out.append(cur)
     return out + new
 
+def interim_is_old(iy, rc, ay):
+    """분기(사업연도 iy, 보고서 rc)가 가장 최근 연간(사업연도 ay)보다 오래됐는가(2026-12-31 원문 대조).
+    디엘건설: 2024.09 분기가 2025년 감사보고서보다 뒤에, 에스케이스피드메이트: 2025.03 분기가 같은 해 2025년 말 감사보고서보다 뒤에 놓여 최신으로 쓰임.
+    같은 사업연도의 1분기·반기는 연간보다 앞선 기간이므로 오래된 것으로 본다. 같은 해 3분기는 정기보고서를 계속 내는 회사가 봄(연간 공시 직후)에 거치는 정상 상태라 지금 화면대로 둔다"""
+    iy, ay = str(iy), str(ay)
+    return iy < ay or (iy == ay and rc in ("11013", "11012"))
+
+
 def kpi_periods(con, c):
     """재무현황 표의 기간 세트(연간 2개년 + 전년 동기 + 최근 분기, 분기 없으면 연간 3개년) — company_detail·fn_ai 공용(2026-11-19 분리)"""
     cc = c["corp_code"]
@@ -382,9 +390,9 @@ def kpi_periods(con, c):
     for fs in ("CFS", "OFS"):
         latest = q(con, "SELECT * FROM fin_kpi WHERE corp_code=? AND fs_div=? AND reprt_code!='11011' ORDER BY bsns_year DESC, CASE reprt_code WHEN '11014' THEN 3 WHEN '11012' THEN 2 ELSE 1 END DESC LIMIT 1", cc, fs)   # 3Q>반기>1Q (코드 순서와 다름)
         # 분기·반기 재무가 없는 회사(감사보고서만 있는 비상장사 등)는 최근 감사보고서 연도 포함 3개년(2026-10-26), 그 외 연간 2개년 + 최근 분기
-        if latest and cc in __import__("text_fix").cfg()["drop"]:   # 2026-12-30 연간 감사보고서보다 오래된 분기(디엘건설 2024.09)는 최신으로 쓰지 않음 — text_fix.json에 적은 회사만
+        if latest:   # 2026-12-31 회사를 지정하지 않고 모두 같은 기준으로(전에는 text_fix.json drop_interim에 적은 회사만)
             y = q(con, "SELECT MAX(bsns_year) y FROM fin_kpi WHERE corp_code=? AND fs_div=? AND reprt_code='11011'", cc, fs)[0]["y"]
-            if y and str(latest[0]["bsns_year"]) < str(y):
+            if y and interim_is_old(latest[0]["bsns_year"], latest[0]["reprt_code"], y):
                 latest = []
         ann = q(con, "SELECT * FROM fin_kpi WHERE corp_code=? AND fs_div=? AND reprt_code='11011' ORDER BY bsns_year DESC LIMIT ?", cc, fs, 2 if latest else 3)
         ann = sorted(ann, key=lambda r: r["bsns_year"])
@@ -710,7 +718,7 @@ def _borrow_bd(con, cc):
             continue
         ann = sorted([p for p in per if p[1] == "11011"], key=lambda p: p[0])[-3:]
         inter = sorted([p for p in per if p[1] != "11011"], key=lambda p: (p[0], Q.get(p[1], 0)))
-        cols = ann + ([inter[-1]] if inter and (not ann or (inter[-1][0], 1) >= (ann[-1][0], 1)) else [])
+        cols = ann + ([inter[-1]] if inter and (not ann or not interim_is_old(inter[-1][0], inter[-1][1], ann[-1][0])) else [])
         res = []
         for y, rc, rcept in cols:
             rows = [dict(r) for r in con.execute("SELECT corp_code, sj_div, account_id, account_nm, thstrm_amount, ord FROM fin_raw WHERE corp_code=? AND fs_div=? AND bsns_year=? AND reprt_code=?", (cc, fs, y, rc))]

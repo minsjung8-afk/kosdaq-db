@@ -18,7 +18,7 @@ KPI_MAP = {
     "total_assets": (["ifrs-full_Assets"], ["자산총계", "자산합계", "자산총액", "총자산"]),
     "total_liab":   (["ifrs-full_Liabilities"], ["부채총계", "부채합계", "부채총액", "총부채"]),
     "equity":       (["ifrs-full_Equity"], ["자본총계", "자본합계", "자본총액", "총자본"]),
-    "cash":         (["ifrs-full_CashAndCashEquivalents"], ["현금및현금성자산"]),
+    "cash":         (["ifrs-full_CashAndCashEquivalents"], ["현금및현금성자산", "현금성자산"]),   # 2026-12-31 티씨케이 2024·2025: 「현금성자산」(CashEquivalents)으로 적혀 현금이 비고 순차입금 = 총차입금으로 나옴
     "cfo":          (["ifrs-full_CashFlowsFromUsedInOperatingActivities"], ["영업활동현금흐름", "영업활동으로 인한 현금흐름"]),
     "cfi":          (["ifrs-full_CashFlowsFromUsedInInvestingActivities"], ["투자활동현금흐름", "투자활동으로 인한 현금흐름", "투자활동으로인한현금흐름"]),
     "cff":          (["ifrs-full_CashFlowsFromUsedInFinancingActivities"], ["재무활동현금흐름", "재무활동으로 인한 현금흐름", "재무활동으로인한현금흐름"]),
@@ -38,7 +38,8 @@ KPI_MAP = {
     "int_exp":      (["ifrs-full_InterestExpense"], ["이자비용", "이자비용(금융비용)", "이자비용등"]),   # 2026-11-19 풀무원식품: 금융비용 소계가 이자비용으로 잡힘 → 금융비용은 _int_fallback 3순위로만
     "fin_cost":     (["ifrs-full_FinanceCosts"], ["금융비용", "금융원가", "금융비용(원가)"]),
     "int_paid":     (["ifrs-full_InterestPaidClassifiedAsOperatingActivities", "ifrs-full_InterestPaidClassifiedAsFinancingActivities", "ifrs-full_InterestPaid"],
-                     ["이자의 지급", "이자지급", "이자지급액", "이자의지급액", "이자비용의 지급", "이자비용지급", "이자 지급", "이자지급(영업)"]),
+                     ["이자의 지급", "이자지급", "이자지급액", "이자의지급액", "이자비용의 지급", "이자비용지급", "이자 지급", "이자지급(영업)",
+                      "이자납부", "이자의납부", "이자납부액"]),   # 2026-12-31 에이치에스효성인포메이션시스템 2023·2024: 「이자납부」를 못 읽어 외환손실이 섞인 금융비용 총액이 이자비용으로 들어감
     "cur_assets":   (["ifrs-full_CurrentAssets"], ["유동자산"]),
     "cur_liab":     (["ifrs-full_CurrentLiabilities"], ["유동부채"]),
     "receivables":  (["ifrs-full_TradeAndOtherCurrentReceivables", "ifrs-full_CurrentTradeReceivables"], ["매출채권", "매출채권및기타채권", "매출채권 및 기타채권", "매출채권및기타유동채권"]),
@@ -91,6 +92,38 @@ def _sce_pick(lst):
     return out + [r for _, r in best.values()]
 
 
+def _split_dup_liab(lst):
+    """2026-12-31 한국타이어·세아베스틸·한화모멘텀·지에스이피에스 등(공시 원문 대조): 재무상태표의 유동·비유동 「차입금」·「차입금및사채」가 이름도 계정ID('-표준계정코드 미사용-')도 같으면
+    fin_raw 키가 겹쳐 뒤(비유동) 줄이 앞(유동) 줄을 덮어써 총차입금이 크게 적게 나옴 → 키가 겹치는 부채 줄에만 '유동'·'비유동'을 붙여 둘 다 남긴다(감사보고서 경로 audit_fs._dup_names와 같은 방식).
+    구간은 유동부채·비유동부채 소계 줄의 위치(ord)로 정하고, 구간마다 한 줄씩일 때만 이름을 바꾼다. 못 가르는 겹침은 그대로 두되 금액 없는 줄이 금액 있는 줄을 덮어쓰지는 않게 한다"""
+    bs = sorted([r for r in lst if r.get("sj_div") == "BS"], key=lambda r: int(r.get("ord") or 0))
+    grp = {}
+    for r in bs:
+        grp.setdefault((r.get("account_id"), r.get("account_nm")), []).append(r)
+    dup = {k: v for k, v in grp.items() if len(v) > 1}
+    if not dup:
+        return lst
+    at = lambda *k: next((i for i, r in enumerate(bs) if _norm_nm(r.get("account_nm")) in k), None)
+    pos = {id(r): i for i, r in enumerate(bs)}
+    cl, ncl, ca = at("유동부채"), at("비유동부채", "고정부채"), at("유동자산")
+    cash = next((i for i, r in enumerate(bs) if "현금및현금성자산" in _norm_nm(r.get("account_nm"))), None)
+    new, skip, names = {}, set(), {_norm_nm(r.get("account_nm")) for r in bs}
+    if cl is not None and ncl is not None and not (ca is not None and cash is not None and ca > cash):   # 소계가 세부보다 앞에 오는 양식만(뒤에 오면 구간이 뒤바뀜)
+        a0, b0 = min(cl, ncl), max(cl, ncl)
+        end = next((i for i, r in enumerate(bs) if i > b0 and _re.match(r"부채(총계|합계|총액)|자본(총계|금)?$", _norm_nm(r.get("account_nm")))), len(bs))
+        first, second = ("유동", "비유동") if cl < ncl else ("비유동", "유동")
+        for (aid, nm), rows in dup.items():
+            n = _norm_nm(nm)
+            a = [r for r in rows if a0 < pos[id(r)] < b0]
+            b = [r for r in rows if b0 < pos[id(r)] < end]
+            if len(a) == 1 and len(b) == 1 and len(rows) == 2 and "유동" not in n and "유동" + n not in names and "비유동" + n not in names:
+                new[id(a[0])], new[id(b[0])] = first + n, second + n
+    for rows in dup.values():
+        if id(rows[0]) not in new and any(to_num(r.get("thstrm_amount")) is not None for r in rows):
+            skip |= {id(r) for r in rows if to_num(r.get("thstrm_amount")) is None and to_num(r.get("frmtrm_amount")) is None}
+    return [{**r, "account_nm": new[id(r)]} if id(r) in new else r for r in lst if id(r) not in skip]
+
+
 SHORT_FY_WRITER = False      # short_fy.rebuild()가 적재할 때만 True
 
 
@@ -110,7 +143,7 @@ def store_raw(con, corp_code, bsns_year, reprt_code, fs_div, lst, prev=True):
     if not SHORT_FY_WRITER and _is_short_fy(con, corp_code):   # 2026-11-27: 3·6개월 결산사(리츠)는 short_fy가 기간 합산으로 적재 — API·감사보고서 경로가 덮어쓰지 않게
         return 0, False
     y = str(bsns_year)
-    lst = _sce_pick(lst)
+    lst = _split_dup_liab(_sce_pick(lst))
     con.execute("DELETE FROM fin_raw WHERE corp_code=? AND bsns_year=? AND reprt_code=? AND fs_div=?", (corp_code, y, reprt_code, fs_div))
     ins = """INSERT OR REPLACE INTO fin_raw (corp_code, bsns_year, reprt_code, fs_div, sj_div, account_id, account_nm,
              thstrm_amount, frmtrm_amount, bfefrmtrm_amount, ord, rcept_no) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"""
@@ -189,17 +222,21 @@ def _da_from_rows(rows, k):
 
 import re as _re
 _BOR_NM = _re.compile(r"(차입금|차입급|차입채무|차입부채|사채|리스부채|유동성장기부채|금융리스|어음|전자단기사채|기업어음)")   # 2026-11-19 전수 점검: '단기차입급'(귀뚜라미홀딩스 오타)·'유동성장기차입채무'(이지홀딩스) 추가   # 2026-10-31 '차입부채'(금융사 계정명) 추가 — 전에는 account_id로만 잡혀 id 없는 보고서에서 빠짐
-_BOR_EX = _re.compile(r"(할인발행차금|전환권조정|교환권조정|신주인수권조정|상환할증금|할증금|이자(?!부)|미지급|충당|파생|평가|조정|매입채무|미수|대여|보증|선급|이연|자산(?!유동화)|수익|비용|손익|지급어음|매출채권|리스채권|청구공사|공사채|투자사채|의상환|의차입)")
+_BOR_EX = _re.compile(r"(할인발행차금|전환권조정|교환권조정|신주인수권조정|상환할증금|할증금|이자(?!부)|미지급|충당|파생|평가|조정|매입채무|미수|대여|보증|선급|이연|자산(?!유동화)|수익|비용|손익|지급어음|받을어음|매출채권|리스채권|청구공사|공사채|투자사채|의상환|의차입)")
 # 2026-11-19 전수 점검: '이자부차입금'(SK디스커버리 3.6조)·'자산유동화차입금'(대한항공)이 '이자'·'자산' 제외어에 걸려 빠짐 → (?!부)·(?!유동화)
 # 2026-10-31 전수 점검: '금융리스채권'(리스 채권 = 자산, 414행)·'미청구공사채권'(공'사채'권, 28행)·'초과청구공사채무'가 차입금으로 합산되던 오류 → 제외
+# 2026-12-31 특수건설 2025 반기 연결: 매출채권인 '받을어음'(자산)이 '어음'에 걸려 총차입금에 더해짐 → 제외
 # 투자사채(하나에프앤아이: 채권 투자자산)·'단기차입금의상환/차입'(이엠티: 현금흐름 항목이 BS로 태깅) 제외. ('채권할인차입금'은 차입금이므로 '채권' 전체를 막지 않고 리스채권·청구공사·공사채만 막음)
 _BOR_ID = _re.compile(r"(Borrowing|BondsIssued|Debenture|LeaseLiabilit|ConvertibleBond|ExchangeableBond|BondsWithWarrant|CommercialPaper|ShortTermBond)", _re.I)
 _BOR_ID_EX = _re.compile(r"(Interest|Discount|Premium|Adjust|Conversion|Payable|Receivable|Proceeds|Repayment|Asset|Expense|Cost|Gain|Loss)", _re.I)
 _BOR_AGG = _re.compile(r"(및|합계|총계)")
 # '금융부채'로만 표시하는 회사(LG디스플레이 등: 유동 금융부채·비유동금융부채 = 차입금·사채). '기타금융부채'·파생은 제외
 # 2026-12-27 감사보고서 300건 원문 대조에서 찾은 누락 이름(전체 이름이 일치할 때만): 주택도시기금(동광주택 4,055억)·리스유동부채/리스비유동부채(인스파이어 2,820억)·금융리스미지급금(한진부산컨테이너 986억)
-_BOR_ADD = _re.compile(r"(유동성|비유동|유동|단기|장기)?(주택도시기금|국민주택기금)(융자금|대출금)?|리스(비)?유동(성)?부채|(유동성|비유동|유동|단기|장기)?(금융)?리스미지급금")
+_BOR_ADD = _re.compile(r"(유동성|비유동|유동|단기|장기)?(주택도시기금|국민주택기금)(융자금|대출금)?|리스(비)?유동(성)?부채|(유동성|비유동|유동|단기|장기)?(금융)?리스미지급금"
+                       r"|(유동성|비유동|유동)?(단기|장기)?(자산)?유동화(채무|부채)(\((유동|비유동)\))?")
+# 2026-12-31 공시 원문 대조(두산·두산퓨얼셀·신성통상·가나안·티에이치엔·광진기계): 표준계정코드 없이 올라온 「유동성장기유동화채무」·「자산유동화채무(유동)」가 빠짐 → 추가(표준코드가 있을 때는 전부터 차입금으로 잡던 줄)
 _BOR_FIN = _re.compile(r"^(유동|비유동|단기|장기)?금융부채$")
+_BOR_MIX = _re.compile(r"(?!.*(비금융|파생|보증|공정가치)).*(기타.*금융부채|복합금융부채|상각후원가.*금융부채).*")   # borrow_doubt 전용: 차입금이 섞여 있을 수 있는 묶음 줄
 
 
 _BOR_CUR = _re.compile(r"(유동성|단기|^유동|당좌|전자단기|기업어음)")
@@ -208,6 +245,8 @@ _BOR_NON = _re.compile(r"(비유동|장기)")
 
 def _bor_kind(nm):
     """차입성 계정 → 종류: 차입금 | 일반사채 | CB | BW | EB | CP | 리스 (사용자 요청 2026-10-24: 사채는 일반/CB/BW/EB로 표기)"""
+    if "리스부채를포함한" in nm and "차입금" in nm:
+        return "차입금·사채"                   # 2026-12-31 성우하이텍 '유동 리스부채를 포함한 유동 차입금 및 … 합계' — 차입금·사채·리스를 합친 줄이 이름의 '리스' 때문에 모두 리스로 표시됨(총액은 맞음)
     if "리스" in nm:
         return "리스"
     if "사채제외" in nm:                       # '비유동금융기관차입금(사채제외)…' (AJ네트웍스 2024 표준계정명) → 차입금
@@ -231,38 +270,80 @@ _BOR_SUB = _re.compile(r"(차입부채|합계|총계|및)")
 _BOR_BARE = _re.compile(r"(유동|비유동)?(차입금|사채|리스부채|금융부채|차입금및사채)")   # 수식어 없는(또는 유동/비유동만 붙은) 이름 — 세부와 함께 적히면 소계. 조일알미늄 2023 '유동차입금'=단기차입금+유동성장기차입금(2026-11-01). 단기·장기 접두는 실제 계정이라 제외
 
 
-def _drop_subtotals(cand):
+def _sub_ok(nm, sec, comb):
+    """소계 줄 nm이 comb(구성 줄들)의 합일 수 있는가 — 금액이 맞은 뒤에 한 번 더 보는 이름·구간 점검(2026-12-31 공시 원문 대조).
+    금액만 보면 우연히 맞는 실제 계정을 지운다: 두산 2024 별도 '비유동리스부채' 1,572.8억 = 유동리스부채 286.9 + 사채 1,285.9, 태왕이앤씨 2024 비유동 '사채' 80억 = 유동성장기부채 10 + 유동성사채 70,
+    현대제철·호텔롯데 '사채', 디와이에이·대호특수강 '유동차입금', JW중외제약 2024 연결 비유동 '차입부채' 251억 ≒ 단기리스 43.5 + 장기리스 208.7(±0.5%)
+    ① 구간: 소계와 구성 줄의 유동·비유동이 둘 다 알려져 있으면 같아야 함 ② 종류: '리스부채'는 리스끼리, '사채'는 사채끼리, '차입금·차입부채'는 차입금·사채가 하나라도 있어야 함"""
+    if sec and any(c[4] and c[4] != sec for c in comb):
+        return False
+    base = _re.sub(r"^(비유동|유동)", "", nm)
+    if base == "리스부채":
+        return all("리스" in c[0] for c in comb)
+    if base == "사채":
+        return all("사채" in c[0] for c in comb)
+    if base in ("차입금", "차입부채", "차입금및사채"):
+        return any("리스" not in c[0] for c in comb)
+    return True
+
+
+def _sub_same(nm, other):
+    """금액이 같은 두 줄 가운데 소계형 이름 nm을 지워도 되는가. '및'으로 이은 이름은 그 구성 이름이 상대 줄과 겹칠 때만 —
+    2026-12-31 LS 2026 3Q 별도: '유동성장기차입금및유동성사채' 1,000억이 금액만 같은 '단기차입금' 1,000억 때문에 지워짐"""
+    if _re.search(r"차입부채|합계|총계", nm) or "및" not in nm:
+        return True
+    return any(p and (p in other or other in p) for p in nm.split("및"))
+
+
+def _drop_subtotals(cand, sec=None):
     """소계 줄 제거(2026-10-31 전수 점검: BNK캐피탈·롯데캐피탈 등 금융사는 '차입부채'(=사채+차입금 소계)와 구성항목을 함께 적어
     총차입금이 실제의 1.8배로 나옴 — 43개사 148행). 이름이 아니라 금액으로 판정한다:
     ① 소계형 이름(차입부채·합계·총계·및, 또는 수식어 없는 차입금·사채 등)의 금액이 다른 줄 2개 이상의 합과 일치(±0.01%)하면 제외
     ② 두 줄 금액이 같고 이름이 다르면(스팩: '전환사채'='차입부채') 소계형 이름(차입부채·합계·총계·및) 쪽을 제외
-    ('단기차입부채'처럼 소계가 아닌 실제 계정은 금액이 다른 줄의 합과 맞지 않으므로 그대로 남는다)"""
+    ('단기차입부채'처럼 소계가 아닌 실제 계정은 금액이 다른 줄의 합과 맞지 않으므로 그대로 남는다)
+    2026-12-31: 금액이 맞아도 구간(유동·비유동)이나 종류가 어긋나면 우연으로 보고 남긴다(_sub_ok·_sub_same). sec(이름, ord) → '유동'|'비유동'|None"""
     from itertools import combinations
     n = len(cand)
     if n < 2:
         return cand
+    cs = [(c[0], c[1], c[2], c[3], sec(c[0], c[3]) if sec else None) for c in cand]
     drop = set()
-    for i, (nm, v, _, _) in enumerate(cand):
+    for i, (nm, v, _, _, sc) in enumerate(cs):
         if not v or not (_BOR_SUB.search(nm) or _BOR_BARE.fullmatch(nm)):
             continue      # 소계일 수 있는 이름에만 적용 — 네패스 '단기차입금'이 다른 세 줄 합과 우연히 일치해 지워진 사례(2026-10-31 사전검증)
-        others = [(j, c[1]) for j, c in enumerate(cand) if j != i and j not in drop and c[1]]
+        others = [(j, c[1]) for j, c in enumerate(cs) if j != i and j not in drop and c[1]]
         tol = abs(v) * (0.005 if nm == "차입부채" else 0.0001) + 1   # 이름이 정확히 '차입부채'인 줄만 ±0.5%('단기차입부채' 같은 실제 계정이 우연히 맞는 것 방지): DB캐피탈·RCI파이낸셜 '차입부채'가 사채+차입금과 0.06% 차이(발행비용 차감)로 안 지워짐(2026-11-01 배포 후 검증)
         # ② 같은 금액·다른 이름
-        same = [j for j, w in others if abs(w - v) <= tol and cand[j][0] != nm]
-        if same and _BOR_SUB.search(nm) and not all(_BOR_SUB.search(cand[j][0]) for j in same):
+        same = [j for j, w in others if abs(w - v) <= tol and cs[j][0] != nm]
+        if same and _BOR_SUB.search(nm) and not all(_BOR_SUB.search(cs[j][0]) for j in same) and any(_sub_same(nm, cs[j][0]) and _sub_ok(nm, sc, [cs[j]]) for j in same):
             drop.add(i); continue
         # ① 다른 줄 2개 이상의 합(줄 수가 많으면 조합 폭발 방지: 상위 12개만)
         pool = sorted(others, key=lambda x: -abs(x[1]))[:12]
         hit = False
         for k in range(2, min(len(pool), 6) + 1):
             for comb in combinations(pool, k):
-                if abs(sum(w for _, w in comb) - v) <= tol:
+                if abs(sum(w for _, w in comb) - v) <= tol and _sub_ok(nm, sc, [cs[j] for j, _ in comb]):
                     hit = True; break
             if hit:
                 break
         if hit:
             drop.add(i)
     return [c for i, c in enumerate(cand) if i not in drop]
+
+
+def _bor_sign(cand):
+    """2026-12-31 차입금 줄의 부호(공시 원문 대조): 부채는 음수일 수 없는데 전산자료에서 부호가 뒤집혀 총차입금에서 빼지던 줄을 양수로 —
+    한진칼 2025 별도 '유동성장기차입금' −350억, 로젠 2025 별도 '장기차입금' −2,532억, 에스케이쉴더스 '현재가치할인차금,장기차입금' −23,534억(장기차입금을 차감 계정으로 공시).
+    진짜 할인차금(같은 이름의 본계정 줄이 따로 있고 그보다 작음: 중앙일보 '장기차입금현재가치할인차금' −6.6억)은 빼는 항목이므로 음수로 — 로젠 2024.3월 연결은 양수로 적혀 더해지던 것"""
+    out = []
+    for nm, v, aid, o in cand:
+        if "할인차금" in nm:
+            base = _re.sub(r"현재가치할인차금|[,·]", "", nm)
+            v = -abs(v) if any(c[0] == base and c[1] > abs(v) for c in cand) else abs(v)
+        elif v < 0:
+            v = abs(v)
+        out.append((nm, v, aid, o))
+    return out
 
 
 def borrow_items(rows):
@@ -281,10 +362,9 @@ def borrow_items(rows):
             cand.append((nm, r["thstrm_amount"], aid, r.get("ord")))
     if not cand:
         return []
-    cand = _drop_subtotals(cand)
+    cand = _bor_sign(cand)
     # 2026-11-19 켄코아에어로스페이스: '단기차입금및사채'·'장기차입금및사채'가 소계가 아니라 실제 계정(그 아래 구성항목 없음)인데
     # 이름에 '및'이 있다는 이유로 버려져 총차입금이 2025년 441억 → 241억으로 과소. 소계 여부는 _drop_subtotals가 금액(구성항목 합 일치)으로 판정하므로 이름 기준 제거는 하지 않는다
-    use = cand
     # 유동/비유동 구간(ord): DART 재무상태표 행은 소계(유동부채·비유동부채)가 먼저 오고 세부가 뒤따름(헤더 선행) — 아니면 반대로 해석
     def _ord(name):
         for r in bs:
@@ -302,14 +382,19 @@ def borrow_items(rows):
         if hdr_first:
             return "유동" if o_cl < o < o_ncl else "비유동" if o > o_ncl and (o_tl is None or o < o_tl) else None
         return "유동" if o < o_cl else "비유동" if o_cl < o < o_ncl else None
+    def cur_of(nm, o):
+        # 순서: '비유동'(…의비유동성부분 포함) → '유동성·단기·유동'('유동성장기부채'는 유동) → 재무상태표 위치
+        # 2026-12-21 초록뱀미디어: '유동차입금및비유동차입금(사채포함)의유동성대체부분'(XBRL 표준 유동 차입금 계정)이 이름의 '비유동' 때문에 비유동으로 분류됨 → '…유동성(대체)부분'으로 끝나면 유동
+        # 2026-12-31 성우하이텍: '유동리스부채를포함한유동차입금및비유동차입금의유동성대체부분합계'도 유동. 가비아·티에이치엔·스모트로닉·제이앤티씨·한진: '…의비유동성대체부분'(장기차입금)까지 유동으로 분류됨 → 앞에 '비'가 없을 때만
+        nm = nm.replace("유동화", "")            # '유동화채무'·'자산유동화차입금'의 '유동'은 유동부채라는 뜻이 아님(2026-12-31)
+        return "유동" if _re.search(r"(?<!비)유동성(대체)?부분(합계)?$", nm) else "비유동" if "비유동" in nm else "유동" if ("유동성" in nm or _BOR_CUR.search(nm)) else "비유동" if _BOR_NON.search(nm) else pos_cur(o)
+    use = _drop_subtotals(cand, cur_of)
     seen, out = set(), []
     for nm, v, aid, o in use:
         if (nm, v) in seen:
             continue
         seen.add((nm, v))
-        # 순서: '비유동'(…의비유동성부분 포함) → '유동성·단기·유동'('유동성장기부채'는 유동) → 재무상태표 위치
-        # 2026-12-21 초록뱀미디어: '유동차입금및비유동차입금(사채포함)의유동성대체부분'(XBRL 표준 유동 차입금 계정)이 이름의 '비유동' 때문에 비유동으로 분류됨 → '…유동성(대체)부분'으로 끝나면 유동
-        cur = "유동" if (_re.search(r"유동성(대체)?부분$", nm) and "비유동성부분" not in nm) else "비유동" if "비유동" in nm else "유동" if ("유동성" in nm or _BOR_CUR.search(nm)) else "비유동" if _BOR_NON.search(nm) else pos_cur(o)
+        cur = cur_of(nm, o)
         if cur is None and _bor_kind(nm) in ("일반사채", "CB", "BW", "EB"):
             cur = "비유동"                        # 위치 판정 불가(ord 없음)한 '사채'류 — 1년 내 만기분은 '유동성사채'로 따로 공시되므로 본계정은 비유동
         out.append({"nm": nm, "amt": v, "kind": _bor_kind(nm), "cur": cur})
@@ -326,6 +411,23 @@ def borrow_items(rows):
                 out = [i for n, i in enumerate(out) if n not in x]
         except Exception as e:  # noqa
             print("[text_fix] 사채 액면 제외 실패:", repr(e), flush=True)
+    return out
+
+
+def borrow_doubt(rows, items=None):
+    """총차입금 「확인 필요」 까닭(2026-12-31). 주석을 봐야 가를 수 있어 규칙으로는 값을 바꾸지 않고 세기만 한다. 반환 [까닭]
+      묶음: 차입금·사채 줄이 하나도 없는데(리스만 있거나 없음) 「기타금융부채」처럼 차입금이 섞여 있을 수 있는 줄이 부채총계의 5%가 넘음(현대리바트·LF·일동제약).
+            「매입채무 및 기타채무」에 묶은 회사(에이치피오·성우전자)는 정상 회사와 이름이 같아 여기서 가르지 못함
+      섞임: 총차입금에 「(비)유동금융부채」·「단기·장기금융부채」 줄이 통째로 들어감 — 미지급금·보증금·금융보증·파생상품이 섞여 있을 수 있음(SBS·원텍·코스맥스)"""
+    items = borrow_items(rows) if items is None else items
+    bs = [(_norm_nm(r.get("account_nm")), r.get("thstrm_amount") or 0) for r in rows if r.get("sj_div") == "BS"]
+    tl = next((v for n, v in bs if n in ("부채총계", "부채합계", "부채") and v), 0)
+    out = []
+    fin = [i for i in items if _BOR_FIN.match(i["nm"])]
+    if fin:
+        out.append("섞임")
+    if tl > 0 and not any(i["kind"] != "리스" for i in items) and sum(v for n, v in bs if v > 0 and _BOR_MIX.fullmatch(n)) > tl * 0.05:
+        out.append("묶음")
     return out
 
 
@@ -544,6 +646,9 @@ def _pick(rows, ids, names, sj=None):
             if an == nm.replace(" ", "") and (sj is None or r["sj_div"] in sj) and r["thstrm_amount"] is not None:
                 return r["thstrm_amount"]
     pat = _FALLBACK_RE.get(tuple(ids))
+    if pat and "ifrs-full_CashFlowsFromUsedInOperatingActivities" in ids:
+        # 2026-12-31 감사보고서 회사(2025년 영업CF 4,938억 ↔ 원문 4,659억): 이자·법인세를 내기 전인 「영업활동에서 창출된 현금흐름」이 먼저 나와 영업CF로 잡힘 → 그 줄은 다른 영업활동 현금흐름 줄이 없을 때만
+        rows = sorted(rows, key=lambda r: "창출" in (r["account_nm"] or ""))
     if pat:                                   # 감사보고서 표의 변형 계정명(2026-10-25: '영업활동으로인한순현금흐름' 등으로 영업CF 누락 6사)
         for r in rows:
             if (sj is None or r["sj_div"] in sj) and r.get("thstrm_amount") is not None and pat.fullmatch(_norm_nm(r["account_nm"])):
@@ -652,6 +757,16 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
             sj = ("BS",) if key in ("total_assets", "total_liab", "equity", "cash", "cur_assets", "cur_liab", "receivables", "inventory", "capital", "payables", "contract_assets", "contract_liab", "advances") else \
                  ("CF",) if key in ("cfo", "dep", "amort", "rou_dep", "cfi", "cff", "capex_ppe", "capex_int", "disp_ppe", "disp_int", "tax_paid", "int_paid") else ("IS", "CIS")
             k[key] = _pick(rows, ids, names, sj)
+        if k.get("cash") is None and k.get("total_assets") is not None:
+            # 2026-12-31 미래에셋컨설팅: 재무상태표 이름이 「현금및예치금」이라 현금이 빔. 그 줄에는 현금이 아닌 예치금이 섞여 있어(연결 2024: 1,492억 중 현금 1,454억) 그대로 쓰지 않고 현금흐름표의 기말 현금 줄이 있을 때만 그 금액을 쓴다
+            dep = next((r["thstrm_amount"] for r in rows if r["sj_div"] == "BS" and _norm_nm(r["account_nm"]) in ("현금및예치금", "현금과예치금") and r["thstrm_amount"]), None)
+            end = next((r["thstrm_amount"] for r in rows if r["sj_div"] == "CF" and _re.fullmatch(r"(당기말|기말|분기말|반기말)의?(현금및현금성자산|현금)|현금및현금성자산의?기말(잔액)?", _norm_nm(r["account_nm"])) and r["thstrm_amount"]), None)
+            if dep and end and 0 < end <= dep * 1.001:
+                k["cash"] = end
+        # 2026-12-31 이수화학 연결: 재무활동의 「신종자본증권 이자의 지급」이 먼저 나와 이자지급액으로 잡힘(신종 이자는 hybrid_dist에 따로 있어 두 번 셈) → 신종이 아닌 이자 지급 줄이 있으면 그것을 쓴다
+        ip = _pick([r for r in rows if not (r["sj_div"] == "CF" and _hy_kind(_norm_nm(r["account_nm"]), r["account_id"] or "", "CF"))], *KPI_MAP["int_paid"], ("CF",))
+        if ip is not None:
+            k["int_paid"] = ip
         if k.get("net_income") is None:            # 2026-11-23 kpi진단: 합계 행 없이 귀속 행만 있는 연결(엔젯·펌텍코리아·라이온켐텍 등 56행) → 지배 귀속 + 비지배 귀속
             k["net_income"] = _ni_from_attrib(rows)
         _int_fallback(rows, k)                     # 2026-11-19 이자비용 출처 체인 + 신종자본증권 분배금
@@ -935,15 +1050,18 @@ def build_kpi(con, corp_code, bsns_year, reprt_code="11011"):
         # 2026-10-24: 계정명 변형·자산별 세분 표시(토지의 취득, 기계장치의 취득 …) 폴백 — dq 'Capex 없음' 180사 대응
         if k.get("capex_ppe") is None or k.get("capex_int") is None or k.get("disp_ppe") is None:
             cf = [(_norm_nm(r["account_nm"]), r["thstrm_amount"]) for r in rows if r["sj_div"] == "CF" and r["account_nm"] and r["thstrm_amount"] is not None]
-            def _sum(pat, excl=r"(처분|매각|감소|회수|보증금|대여|상환|배당|이자|차입|예금|주식|채권|출자|지분|파생|리스부채)"):
+            # 2026-12-31 에이케이플라자(집기비품·장치장식물·임차자산개량권·호텔비품)·에이치에스효성더클래스(임차자산개량권)·한국파렛트풀(파렛트대여자산): 자산별로 나눠 적은 유형자산 줄이 이름 목록에 없어 설비투자가 적게 나옴
+            _ppe = (r"유형자산|기타의?유형자산|토지|건물|구축물|기계장치|차량운반구|비품|집기|집기비품|공기구|공기구비품|공구기구비품|공구와기구비품|기구비품|호텔비품|공구와기구|공구기구|공구|"
+                    r"시설장치|시설물|장치장식물|임차자산개량권?|임차자산개량비|임차개량자산|금형|선박|항공기|파렛트대여자산")
+            def _sum(pat, excl=r"(처분|매각|감소|회수|보증금|대여(?!자산)|상환|배당|이자|차입|예금|주식|채권|출자|지분|파생|리스부채)"):
                 vals = [v for nm, v in cf if _re.search(pat, nm) and not _re.search(excl, nm)]
                 return sum(abs(v) for v in vals) if vals else None
             if k.get("capex_ppe") is None:
-                k["capex_ppe"] = _sum(r"^(유형자산|토지|건물|구축물|기계장치|차량운반구|비품|공구와기구|공구|시설장치|건설중인자산|임차시설|투자부동산|사용권자산)(의|에대한)?(취득|증가|매입|구입)")
+                k["capex_ppe"] = _sum(rf"^({_ppe}|건설중인자산|임차시설|투자부동산|사용권자산)(의|에대한)?(취득|증가|매입|구입)")
             if k.get("capex_int") is None:
                 k["capex_int"] = _sum(r"^(무형자산|산업재산권|소프트웨어|개발비|회원권|영업권|기타의?무형자산|특허권|상표권|라이선스|라이센스)(의|에대한)?(취득|증가|매입|구입)")
             if k.get("disp_ppe") is None:
-                k["disp_ppe"] = _sum(r"^(유형자산|토지|건물|구축물|기계장치|차량운반구|비품|공구와기구|공구|시설장치|투자부동산)(의|에대한)?(처분|매각|감소)", excl=r"(손실|이익|취득|증가|보증금)")
+                k["disp_ppe"] = _sum(rf"^({_ppe}|투자부동산)(의|에대한)?(처분|매각|감소)", excl=r"(손실|이익|취득|증가|보증금)")
         cp = [abs(k[x]) for x in ("capex_ppe", "capex_int") if k.get(x) is not None]
         dp = [abs(k[x]) for x in ("disp_ppe", "disp_int") if k.get(x) is not None]
         k["capex_disp"] = sum(dp) if dp else None

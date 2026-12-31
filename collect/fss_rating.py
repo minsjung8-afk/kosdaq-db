@@ -126,15 +126,18 @@ def _ensure_target(con):
 
 
 _AMB = None
+_AMB_N = None
 
 
 def homonym_owner(con):
     """정규화 이름이 같은 회사가 둘 이상일 때 그 이름의 등급 주인(2026-11-02: SKC 정식명 '에스케이씨 주식회사'와 안산 비상장 '에스케이씨'(매출 232억)가
     같은 이름으로 정규화돼 SKC의 나이스 A·제145회 사채 등급과 SKC 설명이 비상장사에 붙음). 주인 = 상장사 > 자산총계 큰 회사.
     반환: {이름키: 주인 corp_code} — 겹치는 이름만"""
-    global _AMB
-    if _AMB is not None:
+    global _AMB, _AMB_N
+    n = con.execute("SELECT COUNT(*) FROM company").fetchone()[0]
+    if _AMB is not None and _AMB_N == n:      # 2026-12-31 에스케이씨·티피·에스파워: 같은 실행에서 비상장사를 새로 넣은 뒤에도 넣기 전 목록을 써서 새 회사의 겹침을 모름 → 회사 수가 바뀌면 다시 만든다
         return _AMB
+    _AMB_N = n
     grp = {}
     for cc, nm, full, mkt, ta in con.execute("""SELECT c.corp_code, c.corp_name, c.corp_name_full, c.market,
                                                   (SELECT MAX(total_assets) FROM fin_kpi k WHERE k.corp_code=c.corp_code) FROM company c"""):
