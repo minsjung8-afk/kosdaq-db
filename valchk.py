@@ -24,6 +24,8 @@ _FOUT = re.compile(r"(기타)?(유동성?|비유동성?|단기|장기)?(기타)?
 
 
 def won(v):
+    if not v:
+        return "0원"
     n = round(abs(v) / 1e8); s = "△" if v < 0 else ""
     if n < 1:
         return f"{s}{abs(v) / 1e8:.1f}억원"
@@ -158,20 +160,21 @@ def load(con, cc, fs, periods):
 def attach(con, d):
     """d["chk"] = {"OFS": {"2026.09": {"borrowings": {"f": [[규칙, 까닭], …]} 또는 {"v": [계산 횟수, 대조일]}}}} — 값은 바꾸지 않음. 외화 공시 회사는 문턱값(원화)이 맞지 않아 뺌"""
     if d.get("currency") and d["currency"] != "KRW":
-        return
+        d["chk"] = {"_": "fx"}; return
     c = d["company"]; cc = c["corp_code"]; rec = src().get(c.get("stock_code")) or {}; fin = (c.get("induty_code") or "")[:2] in ("64", "65", "66"); out = {}
     for fs, L in (d.get("kpi") or {}).items():
         lab = {(str(r["bsns_year"]), str(r["reprt_code"])): r for r in L}; bd = {(str(b["year"]), str(b["rc"])): b for b in ((d.get("borrow_bd") or {}).get(fs) or [])}; ps = list(dict.fromkeys(list(lab) + list(bd)))
         F = check(load(con, cc, fs, ps), fin)
         for p in ps:
-            r = lab.get(p) or {}; name = str(r.get("label") or bd.get(p, {}).get("label") or p[0]); o = {}
+            r = lab.get(p) or {}; name = str(r.get("label") or bd.get(p, {}).get("label") or p[0]); o = {}; v0 = {}
             for it in ITEMS:
-                v = r.get(it) if p in lab else (bd[p]["total"] if it == "borrowings" else None); s = rec.get("|".join((fs, *p, it)))
+                v = r.get(it) if p in lab else (bd[p]["total"] if it == "borrowings" else None); s = rec.get("|".join((fs, *p, it))); v0[it] = v
                 if s and v is not None and abs(v / 1e8 - s[0]) <= .11:                 # 지금 값이 대조한 값과 같을 때만 대조 표시(새 공시로 바뀌면 사라짐)
                     o[it] = {"v": s[1:]}
                 elif (F.get(p) or {}).get(it):
                     o[it] = {"f": F[p][it]}
+            for it in o:
+                o[it]["x"] = round(v0[it] / 1e8, 1) if v0.get(it) is not None else None       # 화면 숫자가 이 값일 때만 표시(따로 만든 상세자료와 어긋나면 표시하지 않음)
             if o:
                 o["rn"] = str(r.get("rcept_no") or bd.get(p, {}).get("rcept_no") or "")[:14] or None; out.setdefault(fs, {})[name] = o
-    if out:
-        d["chk"] = out
+    d["chk"] = {"_": "fin" if fin else "ok", **out}
