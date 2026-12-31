@@ -1,0 +1,25 @@
+name: db-rows
+# 심사DB 값 바로잡기 준비(2026-12-31): 백업 DB를 읽기만 해서 지정 회사의 재무제표 원자료를 찍는다. DART 호출·DB 저장·사이트 빌드·배포 없음
+on:
+  push:
+    branches: [detail-src]
+    paths: ["tools/db_rows*", ".github/workflows/db-rows.yml"]
+permissions: { contents: read }
+jobs:
+  rows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: read
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_EP: https://${{ secrets.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          aws s3 cp "s3://$R2_BUCKET/kosdaq.db.gz" kosdaq.db.gz --endpoint-url "$R2_EP" --only-show-errors
+          gunzip -f kosdaq.db.gz && python3 tools/db_rows.py
