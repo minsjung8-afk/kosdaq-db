@@ -23,7 +23,7 @@ def cfg():
         by = defaultdict(list)
         for x in j.get("items") or []:
             by[x["corp"]].append(x)
-        _C.update(items=by, drop={x["corp"] for x in j.get("drop_interim") or []}, net_bond={x["corp"] for x in j.get("net_bond") or []}, n=defaultdict(int), skip=[])
+        _C.update(items=by, drop={x["corp"] for x in j.get("drop_interim") or []}, net_bond={x["corp"] for x in j.get("net_bond") or []}, bor={x["corp"]: x for x in j.get("bor") or []}, drop_rating=j.get("drop_rating") or [], n=defaultdict(int), skip=[])
     return _C
 
 
@@ -55,10 +55,29 @@ def _put(root, x):
     return True
 
 
+def _drop_rating(con):
+    """이름이 같은 다른 회사의 신용등급 지우기(2026-12-31). 등급 공시에는 회사 번호가 없어 이름만으로 붙는다 → text_fix.json drop_rating에 적은 회사는
+    사이트를 만들 때마다 지운다(밤 수집이 다시 붙여도 화면에는 나오지 않음). 지운 줄은 text_fix_log에 남긴다."""
+    for x in cfg()["drop_rating"]:
+        for tb in ("credit_rating", "rating_summary"):
+            try:
+                cur = con.execute(f"SELECT * FROM {tb} WHERE corp_code=?", (x["corp"],)); R = [dict(zip([d[0] for d in cur.description], r)) for r in cur.fetchall()]
+            except Exception:  # noqa — 표가 없음
+                continue
+            if not R:
+                continue
+            if not con.execute("SELECT 1 FROM text_fix_log WHERE corp_code=? AND at=? AND n>=?", (x["corp"], tb, len(R))).fetchone():
+                con.execute("INSERT INTO text_fix_log VALUES (?,?,?,?,?,?,datetime('now','localtime'))", (x["corp"], tb, "", json.dumps(R, ensure_ascii=False), "", len(R)))
+            con.execute(f"DELETE FROM {tb} WHERE corp_code=?", (x["corp"],))
+            print(f"[text_fix] 다른 회사 등급 지움: {x['name']} {tb} {len(R)}건", flush=True)
+    con.commit()
+
+
 def apply_db(con):
     """① AI 글 원본 고침. 여러 번 돌려도 같은 결과(이미 고친 것은 건너뜀)"""
-    c = cfg(); done = same = 0
+    c = cfg(); done = same = 0; c["con"] = con
     con.execute("CREATE TABLE IF NOT EXISTS text_fix_log (corp_code TEXT, at TEXT, k TEXT, before TEXT, after TEXT, n INTEGER, done_at TEXT)")
+    _drop_rating(con)
     for cc, L in c["items"].items():
         for at, sel, upd in (("business", "SELECT bsns_year, summary_json FROM business WHERE corp_code=? ORDER BY bsns_year DESC LIMIT 1", "UPDATE business SET summary_json=? WHERE corp_code=? AND bsns_year=?"),
                              ("review", "SELECT rcept_no, json FROM review_points WHERE corp_code=?", "UPDATE review_points SET json=? WHERE corp_code=? AND rcept_no=?")):
@@ -105,6 +124,10 @@ def apply_db(con):
 def revert(con):
     n = 0
     for rid, cc, at, k, before, after in con.execute("SELECT rowid, corp_code, at, k, before, after FROM text_fix_log ORDER BY rowid DESC").fetchall():
+        if at in ("credit_rating", "rating_summary"):      # 지운 등급 되살리기(text_fix.json의 drop_rating에서도 지워야 다시 지워지지 않음)
+            for r in json.loads(before):
+                con.execute(f"INSERT OR REPLACE INTO {at} ({', '.join(r)}) VALUES ({', '.join('?' * len(r))})", list(r.values())); n += 1
+            con.execute("DELETE FROM text_fix_log WHERE rowid=?", (rid,)); continue
         t, col, key = ("business", "summary_json", "bsns_year") if at == "business" else ("review_points", "json", "rcept_no")
         n += con.execute(f"UPDATE {t} SET {col}=? WHERE corp_code=? AND {key}=? AND {col}=?", (before, cc, k, after)).rowcount
         con.execute("DELETE FROM text_fix_log WHERE rowid=?", (rid,))
@@ -135,6 +158,83 @@ def net_bond_corps():
     return cfg()["net_bond"]
 
 
+def bor_apply(x, rows, items):
+    """회사별 총차입금 바로잡기(2026-12-31, 공시 원문 대조). 수집 규칙(financials)은 그대로 두고 text_fix.json의 bor에 적은 회사만, 사이트를 만들 때마다 고친다(밤 수집이 fin_kpi를 다시 계산해도 화면은 바로잡은 값).
+      set : 기간을 정해 차입금 항목을 통째로 적음(재무상태표 한 줄에 차입금과 다른 부채가 섞인 회사 — 주석 금액). 심사DB의 그 기간 부채총계가 was_liab과 같을 때만
+      rule: 계정 이름으로 빼고(drop) 넣고(add) 유동·비유동을 바로잡음(cur) — 새 분기에도 그대로 적용됨. abs는 부호가 뒤집힌 줄"""
+    r0 = rows[0] if rows else {}
+    key = (r0.get("fs_div"), str(r0.get("bsns_year")), str(r0.get("reprt_code")))
+    from financials import _norm_nm
+    bs = [r for r in rows if r.get("sj_div") == "BS"]
+    for s in x.get("set") or []:
+        if (s["fs"], s["y"], s["rc"]) == key:
+            tl = next((r["thstrm_amount"] for r in bs if _norm_nm(r.get("account_nm")) in ("부채총계", "부채", "부채합계") and r.get("thstrm_amount")), None)
+            if s.get("was_liab") and tl and abs(tl - s["was_liab"]) > 1e6:
+                print(f"[text_fix] 총차입금 {x.get('name')} {key}: 부채총계가 바뀌어(정정 공시 등) 적어 둔 값을 쓰지 않음", flush=True); continue
+            return [{"nm": n, "kind": k, "cur": c, "amt": a} for n, k, c, a in s["items"]]
+    R = x.get("rule") or {}
+    if key[0] and R.get("only") and "|".join(key) not in R["only"] and key[0] not in R["only"]:
+        return items
+    out = [dict(i) for i in items if not any(re.fullmatch(p, i["nm"]) for p in R.get("drop") or [])]
+    have = {(i["nm"], i["amt"]) for i in out}
+    for a in R.get("add") or []:
+        for r in bs:
+            nm, v = _norm_nm(r.get("account_nm")), r.get("thstrm_amount")
+            if v and (not a.get("id") or re.search(a["id"], r.get("account_id") or "")) and re.fullmatch(a["re"], nm) and (nm, v) not in have:
+                have.add((nm, v)); out.append({"nm": nm, "amt": v, "kind": a["kind"], "cur": a.get("cur")})
+    for i in out:
+        for c in R.get("cur") or []:
+            if re.fullmatch(c["re"], i["nm"]) and (not c.get("amt") or c["amt"] == i["amt"]):
+                i["cur"] = c.get("cur", i["cur"]); i["kind"] = c.get("kind", i["kind"])
+        if i["amt"] < 0 and any(re.fullmatch(p, i["nm"]) for p in R.get("abs") or []):
+            i["amt"] = -i["amt"]
+    return out
+
+
+_COLS = ("corp_code", "fs_div", "bsns_year", "reprt_code", "sj_div", "account_id", "account_nm", "thstrm_amount", "ord")
+
+
+def _bor_items(con, x, fs, y, rc):
+    """그 기간의 차입금 항목(바로잡은 뒤). 재무상태표가 없으면 None"""
+    from financials import borrow_items
+    rows = [dict(zip(_COLS, r)) for r in con.execute(f"SELECT {', '.join(_COLS)} FROM fin_raw WHERE corp_code=? AND fs_div=? AND bsns_year=? AND reprt_code=?", (x["corp"], fs, y, rc)).fetchall()]
+    return bor_apply(x, rows, borrow_items(rows)) if rows else None
+
+
+def _bor_bd(d):
+    """요약자료 「차입금 현황」 표(build_site._borrow_bd)를 바로잡은 항목으로 다시 채움 — 기간 고르기·이름 붙이기·모으기는 그 함수와 같게"""
+    x = cfg()["bor"].get(d["company"].get("corp_code")); con = cfg().get("con")
+    if not x or con is None:
+        return
+    acc = int(d["company"].get("acc_mt") or 12); Q = {"11013": 1, "11012": 2, "11014": 3}
+    def label(y, rc):
+        if rc == "11011":
+            return y
+        mm = ((acc + 3 * Q.get(rc, 0) - 1) % 12) + 1
+        return f"{int(y) + (1 if acc != 12 and mm <= acc else 0)}.{mm:02d}"
+    out = {}
+    for fs in ("CFS", "OFS"):
+        per = [tuple(r) for r in con.execute("SELECT bsns_year, reprt_code, MAX(rcept_no) FROM fin_raw WHERE corp_code=? AND fs_div=? AND sj_div='BS' GROUP BY bsns_year, reprt_code", (x["corp"], fs)).fetchall()]
+        ann = sorted(p for p in per if p[1] == "11011")[-3:]
+        inter = sorted((p for p in per if p[1] != "11011"), key=lambda p: (p[0], Q.get(p[1], 0)))
+        res = []
+        for y, rc, rn in ann + ([inter[-1]] if inter and (not ann or inter[-1][0] >= ann[-1][0]) else []):
+            it = _bor_items(con, x, fs, y, rc)
+            if not it:
+                continue
+            agg = {}
+            for i in it:
+                k = "사채" if i["kind"] in ("일반사채", "CB", "BW", "EB", "CP") else i["kind"]; c = i["cur"] or "미구분"
+                agg.setdefault(k, {}); agg[k][c] = agg[k].get(c, 0) + i["amt"]
+            q = con.execute("SELECT cash, ebitda FROM fin_kpi WHERE corp_code=? AND fs_div=? AND bsns_year=? AND reprt_code=?", (x["corp"], fs, y, rc)).fetchone()
+            res.append({"label": label(y, rc), "year": y, "rc": rc, "rcept_no": rn, "interim": rc != "11011", "k": agg, "total": sum(i["amt"] for i in it),
+                        "cash": q[0] if q else None, "ebitda": q[1] if q else None, "detail": [[i["nm"], i["kind"], i["cur"], i["amt"]] for i in it]})
+        if res:
+            out[fs] = res
+    d["borrow_bd"] = out or None
+    cfg()["n"]["총차입금 표"] += 1
+
+
 def _bond_db(con):
     """그 회사들의 fin_kpi 총차입금과 거기서 나온 값만 다시 계산(다른 칸은 손대지 않음)"""
     import sys as _s
@@ -142,18 +242,25 @@ def _bond_db(con):
     from financials import _borrowings
     n = 0
     con.execute("CREATE TABLE IF NOT EXISTS text_fix_kpi (corp_code TEXT, fs_div TEXT, bsns_year TEXT, reprt_code TEXT, before TEXT, done_at TEXT)")
-    for cc in cfg()["net_bond"]:
-        for fs, y, rc, b0, cash, ta, e, op, nb, bd, nd, bo in con.execute("SELECT fs_div, bsns_year, reprt_code, borrowings, cash, total_assets, ebitda, op_income, net_borrowings, borrow_dep, nd_ebitda, borrow_op FROM fin_kpi WHERE corp_code=?", (cc,)).fetchall():
-            rows = [dict(zip(("corp_code", "sj_div", "account_id", "account_nm", "thstrm_amount", "ord"), r)) for r in con.execute(
-                "SELECT corp_code, sj_div, account_id, account_nm, thstrm_amount, ord FROM fin_raw WHERE corp_code=? AND fs_div=? AND bsns_year=? AND reprt_code=?", (cc, fs, y, rc)).fetchall()]
-            b1 = _borrowings(rows)[0]
-            if b0 is None or b1 is None or b1 >= b0:
+    for cc in sorted(set(cfg()["net_bond"]) | set(cfg()["bor"])):
+        x = cfg()["bor"].get(cc)
+        for fs, y, rc, b0, cash, ta, e, op, eq, *old in [tuple(r) for r in con.execute("SELECT fs_div, bsns_year, reprt_code, borrowings, cash, total_assets, ebitda, op_income, equity, net_borrowings, borrow_dep, nd_ebitda, borrow_op, net_borrow_ratio FROM fin_kpi WHERE corp_code=?", (cc,)).fetchall()]:
+            if x:
+                it = _bor_items(con, x, fs, y, rc)
+                b1 = sum(i["amt"] for i in it) if it else None
+            else:
+                rows = [dict(zip(_COLS, r)) for r in con.execute(f"SELECT {', '.join(_COLS)} FROM fin_raw WHERE corp_code=? AND fs_div=? AND bsns_year=? AND reprt_code=?", (cc, fs, y, rc)).fetchall()]
+                b1 = _borrowings(rows)[0]
+            if b1 is None or (b0 is not None and abs(b1 - b0) < 1) or (not x and (b0 is None or b1 >= b0)):
                 continue
-            net = b1 - (cash or 0)
-            con.execute("INSERT INTO text_fix_kpi VALUES (?,?,?,?,?,datetime('now','localtime'))", (cc, fs, y, rc, json.dumps([b0, nb, bd, nd, bo])))
-            con.execute("UPDATE fin_kpi SET borrowings=?, net_borrowings=?, borrow_dep=?, nd_ebitda=?, borrow_op=? WHERE corp_code=? AND fs_div=? AND bsns_year=? AND reprt_code=?",
-                        (b1, net, round(b1 / ta * 100, 1) if ta else None, round(net / e, 1) if e and e > 0 else None, round(b1 / op, 1) if op and op > 0 else None, cc, fs, y, rc)); n += 1
-            print(f"[text_fix] 총차입금 {cc} {fs} {y} {rc}: {b0 / 1e8:,.0f}억 → {b1 / 1e8:,.0f}억", flush=True)
+            net = b1 - (cash or 0); bf = json.dumps([b0, *old])
+            if not con.execute("SELECT 1 FROM text_fix_kpi WHERE corp_code=? AND fs_div=? AND bsns_year=? AND reprt_code=? AND before=?", (cc, fs, y, rc, bf)).fetchone():   # 밤 수집이 옛 값으로 되돌릴 때마다 같은 줄이 쌓이지 않게
+                con.execute("INSERT INTO text_fix_kpi VALUES (?,?,?,?,?,datetime('now','localtime'))", (cc, fs, y, rc, bf))
+            con.execute("UPDATE fin_kpi SET borrowings=?, net_borrowings=?, borrow_dep=?, nd_ebitda=?, borrow_op=?, net_borrow_ratio=? WHERE corp_code=? AND fs_div=? AND bsns_year=? AND reprt_code=?",
+                        (b1, net, round(b1 / ta * 100, 1) if ta else None, round(net / e, 1) if e and e > 0 else None, round(b1 / op, 1) if op and op > 0 else None,
+                         round(net / eq * 100, 1) if eq else None, cc, fs, y, rc)); n += 1
+            if not x or abs(b1 - (b0 or 0)) > 1e10:
+                print(f"[text_fix] 총차입금 {cc} {fs} {y} {rc}: {(b0 or 0) / 1e8:,.1f}억 → {b1 / 1e8:,.1f}억", flush=True)
     con.commit()
     return n
 
@@ -162,6 +269,7 @@ def _bond_db(con):
 def pre(d):
     """② 재무 특이사항을 만들기 전에: 회사·감사·주주·메자닌·상각비·Capex·빈칸 채움"""
     c = cfg(); K = d.get("kpi") or {}
+    _bor_bd(d)
     ann = [r for f in ("OFS", "CFS") for r in K.get(f) or [] if r.get("kind") == "annual"]
     last = max((r["bsns_year"] for r in ann), default=None)
     for x in c["items"].get(d["company"].get("corp_code"), []):
