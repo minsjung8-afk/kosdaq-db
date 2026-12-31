@@ -18,27 +18,29 @@
     const L=[...h.cells].map(c=>(txt(c).match(/^20\d\d(\.\d\d)?/)||[])[0]);
     for(const r of R){ if(r===h||r.cells.length!==h.cells.length) continue; const it=row(txt(r.cells[0])); if(!it) continue;
       L.forEach((l,i)=>{ const c=l&&C[fs][l]&&C[fs][l][it], td=r.cells[i]; if(!c||td.querySelector('.ck')) return; const n=num(txt(td)); if(n==null||Math.abs(n-Math.abs(c.x||0))>Math.max(1,Math.abs(c.x||0)*.002)) return; td.appendChild(mk(t.ownerDocument,c)); (hit[fs]=hit[fs]||{}); (hit[fs][it]=hit[fs][it]||{})[l]=c; }); } }
-  function note(C,only){
-    const W=[],V=[]; for(const fs of ['OFS','CFS']){ if(only&&only!==fs) continue; const X=C[fs]||{}, P=Object.keys(X).sort();
-      for(const it of Object.keys(IT)){ const by={}; P.forEach(l=>{ const c=X[l][it]; if(c&&c.f) c.f.forEach(([k,t])=>{ (by[k]=by[k]||{p:[]}).p.push(l); by[k].t=t; by[k].rn=X[l].rn; }); });
-        const ks=Object.keys(by); if(ks.length){ const ps=[...new Set(ks.flatMap(k=>by[k].p))].sort(); W.push([it,`<p><b>${FS[fs]} ${IT[it]}</b> ${ps.join(', ')}: ${ks.map(k=>E(by[k].t)).join('. ')}. ${link(by[ks[0]].rn,'공시 보기')}</p>`]); }
+  function note(C,off){
+    const W=[],V=[]; for(const fs of ['OFS','CFS']){ const X=C[fs]||{}, P=Object.keys(X).sort();
+      for(const it of Object.keys(IT)){ const by={}; P.forEach(l=>{ const c=X[l][it]; if(c&&c.f) c.f.forEach(([k,t])=>{ if(it==='int_exp'&&((X[l].borrowings||{}).f||[]).some(z=>z[1]===t)) return; (by[k]=by[k]||{p:[]}).p.push(l); by[k].t=t; by[k].rn=X[l].rn; }); });
+        const G={}; for(const k in by) (G[by[k].p.join(', ')]=G[by[k].p.join(', ')]||[]).push(by[k]);   // 걸린 기간이 같은 까닭끼리 묶음
+        for(const ps in G){ const z=ps.split(', '), l=z[z.length-1]; W.push([it,`<p><b>${FS[fs]} ${IT[it]}</b> ${ps}: ${G[ps].map(x=>E(x.t)).join('. ')}${z.length>1?` (금액은 ${l} 기준)`:''}. ${link(G[ps][0].rn,'공시 보기')}</p>`]); }
         const vs=P.filter(l=>X[l][it]&&X[l][it].v); if(vs.length) V.push(`<p><b>${FS[fs]} ${IT[it]}</b> ${vs.map(l=>link(X[l].rn,l)).join(', ')}</p>`); } }
     const day=(()=>{ for(const fs of ['OFS','CFS']) for(const l in C[fs]||{}) for(const it in IT){ const c=C[fs][l][it]; if(c&&c.v) return c.v[1].replace(/-/g,'.'); } })();
     let h=''; if(W.length) h+=`<div class="w"><b>확인 필요</b>${W.map(x=>x[1]).join('')}<p>${[...new Set(W.map(x=>x[0]))].map(i=>USE[i]).join(', ')}에도 이 값이 쓰임.</p></div>`;
     if(V.length) h+=`<div class="v"><b>✓ 원문 대조</b> ${day}에 공시 원문에서 따로 두 번 이상 계산한 값과 같음${V.join('')}</div>`;
-    const base=C._==='fin'?'금융회사는 차입금·이자율 검산을 하지 않음. ':C._==='fx'?'외화 공시 회사는 검산하지 않음. ':W.length?'「확인 필요」는 검산 기준에 걸렸다는 뜻이며 틀린 값으로 확정된 것은 아님. ':'총차입금과 이자비용이 자동 검산 기준에 걸리지 않음. ';
-    return h+`<div class="g">${base}${V.length?'「대조」는 두 계산이 같다는 뜻이며 계정 분류의 판단까지 확인한 것은 아님. ':''}표시 없는 값은 공시에서 자동 수집한 값으로 원문과 대조하지 않음.</div>`; }
+    const base=C._==='fin'?'금융회사는 차입금·이자율 검산을 하지 않음. ':C._==='fx'?'외화 공시 회사는 검산하지 않음. ':W.length?'「확인 필요」는 검산 기준에 걸렸다는 뜻이며 틀린 값으로 확정된 것은 아님. ':off?'':'총차입금과 이자비용이 자동 검산 기준에 걸리지 않음. ';
+    return h+`<div class="g">${base}${V.length?'「대조」는 두 계산이 같다는 뜻이며 계정 분류의 판단까지 확인한 것은 아님. ':''}표시 없는 값은 공시에서 자동 수집한 값으로 원문과 대조하지 않음.${off?' 심사DB 회사 화면의 값이나 기간과 다른 칸은 이 화면에 표시하지 않음.':''}</div>`; }
   function run(el,d){
     const C=d&&d.chk; if(!C) return 0; const doc=el.nodeType===9?el:el.ownerDocument, hit={};
     if(!doc.getElementById('ckcss')){ const s=doc.createElement('style'); s.id='ckcss'; s.textContent=CSS; (doc.head||doc.documentElement).appendChild(s); }
-    const add=(ref,fs)=>{ const n=doc.createElement('div'); n.className='ckn'; n.innerHTML=note(C,fs); ref.insertAdjacentElement('afterend',n); };
+    const add=ref=>{ const S={_:C._}; let off=0; for(const fs of ['OFS','CFS']) for(const l in C[fs]||{}) for(const it in IT){ const c=C[fs][l][it]; if(!c) continue; if(((hit[fs]||{})[it]||{})[l]) ((S[fs]=S[fs]||{})[l]=S[fs][l]||{rn:C[fs][l].rn})[it]=c; else if(c.f) off=1; }   // 이 화면에 실제로 표시한 칸만 적음
+      const n=doc.createElement('div'); n.className='ckn'; n.innerHTML=note(S,off); ref.insertAdjacentElement('afterend',n); }, refs=[];
     el.querySelectorAll('.fsv[data-fs] table,.ibkfs[data-fs] table').forEach(t=>table(t,C,t.closest('[data-fs]').dataset.fs,hit));      // 회사 화면
-    const f0=[...el.querySelectorAll('.fsv[data-fs]')].find(v=>[...v.querySelectorAll('tr')].some(r=>r.cells[0]&&row(txt(r.cells[0]))==='borrowings')); if(f0){ let z=f0; while(z.nextElementSibling&&z.nextElementSibling.classList.contains('fsv')) z=z.nextElementSibling; add(z); }
+    const f0=[...el.querySelectorAll('.fsv[data-fs]')].find(v=>[...v.querySelectorAll('tr')].some(r=>r.cells[0]&&row(txt(r.cells[0]))==='borrowings')); if(f0){ let z=f0; while(z.nextElementSibling&&z.nextElementSibling.classList.contains('fsv')) z=z.nextElementSibling; refs.push(z); }
     let last=null; el.querySelectorAll('h3').forEach(h=>{ const m=txt(h).match(/^(별도|연결) 기준/); if(!m) return; const fs=m[1]==='별도'?'OFS':'CFS'; let b=h.nextElementSibling; if(!b||!b.querySelector('table')) return; b.querySelectorAll('table').forEach(t=>table(t,C,fs,hit)); last=b; });   // 요약·상세자료 재무표
-    if(last) add(last);
+    if(last) refs.push(last);
     el.querySelectorAll('table').forEach(t=>{ const f=t.rows[0]&&t.rows[0].cells[0]&&txt(t.rows[0].cells[0]).match(/^(별도|연결)(?=$| ?\()/); if(f) table(t,C,f[1]==='별도'?'OFS':'CFS',hit); });                    // 차입금 추이 표
     el.querySelectorAll('.key>div').forEach(k=>{ const s=k.querySelector('span'), m=s&&s.textContent.match(/^총차입금 \((20\d\d(?:\.\d\d)?)\)/); if(!m) return; const base=C.OFS||((d.kpi||{}).OFS||[]).length?'OFS':'CFS', b=k.querySelector('b'), sm=k.querySelector('small');   // 맨 위 숫자 칸
       const one=(fs,e)=>{ const c=e&&C[fs]&&C[fs][m[1]]&&C[fs][m[1]].borrowings; if(c&&Math.abs(num(e.textContent)-Math.abs(c.x||0))<=Math.max(1,Math.abs(c.x||0)*.002)) e.appendChild(mk(doc,c)); }; one(base,b); if(base==='OFS') one('CFS',sm); });
-    return hit; }
+    refs.forEach(add); return hit; }
   root.VCHK={run,note,CSS,html(s,d){ if(!d||!d.chk||typeof DOMParser==='undefined') return s; const D=new DOMParser().parseFromString(s,'text/html'); run(D,d); return '<!doctype html>'+D.documentElement.outerHTML; }};
 })(typeof window!=='undefined'?window:globalThis);

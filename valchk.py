@@ -77,7 +77,7 @@ def check(rows, fin=False):
             fo = [(n, a) for n, a in bs if a > 0 and _FOUT.fullmatch(n) and "금융부채" in n and (n, a) not in got and a not in amts]
             hint = not any(x[1] != "리스" for x in it) and abs(I or 0) >= 3e7 or avg > 0 and rt is not None and rt > H["fl_rate"] or avg <= 0 and abs(I or 0) >= 3e7
             if fo and TL and hint and sum(a for _, a in fo) >= max(H["miss_min"], H["fl_out"] * abs(B), H["fl_tl"] * TL):
-                b.append(["기타금융부채", f"「{fo[0][0]}」 {won(sum(a for _, a in fo))}이 총차입금에 없음. 차입금이 섞였을 수 있음"])
+                b.append(["기타금융부채", f"「{fo[0][0]}」 {won(sum(a for _, a in fo))}이 총차입금에 없음(차입금 포함 여부 확인)"])
             dep = [x for x in it if "보증금" in x[0]]
             if dep:
                 b.append(["보증금", f"「{dep[0][0]}」이 들어감. 보증금은 차입금이 아님"])
