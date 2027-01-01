@@ -1,0 +1,13 @@
+name: live-chk
+on:
+  push:
+    paths: ["tools/live.json", "tools/live_chk.py", ".github/workflows/live-chk.yml"]
+permissions:
+  contents: read
+jobs:
+  chk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/live_chk.py
