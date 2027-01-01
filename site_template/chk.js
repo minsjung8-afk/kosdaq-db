@@ -34,7 +34,7 @@
     if(!doc.getElementById('ckcss')){ const s=doc.createElement('style'); s.id='ckcss'; s.textContent=CSS; (doc.head||doc.documentElement).appendChild(s); }
     const add=ref=>{ const S={_:C._}; let off=0; for(const fs of ['OFS','CFS']) for(const l in C[fs]||{}) for(const it in IT){ const c=C[fs][l][it]; if(!c) continue; if(((hit[fs]||{})[it]||{})[l]) ((S[fs]=S[fs]||{})[l]=S[fs][l]||{rn:C[fs][l].rn})[it]=c; else if(c.f) off=1; }   // 이 화면에 실제로 표시한 칸만 적음
       const n=doc.createElement('div'); n.className='ckn'; n.innerHTML=note(S,off); ref.insertAdjacentElement('afterend',n); }, refs=[];
-    el.querySelectorAll('.fsv[data-fs] table,.ibkfs[data-fs] table').forEach(t=>table(t,C,t.closest('[data-fs]').dataset.fs,hit));      // 회사 화면
+    el.querySelectorAll('[data-fs] table').forEach(t=>table(t,C,t.closest('[data-fs]').dataset.fs,hit));      // 회사 화면
     const f0=[...el.querySelectorAll('.fsv[data-fs]')].find(v=>[...v.querySelectorAll('tr')].some(r=>r.cells[0]&&row(txt(r.cells[0]))==='borrowings')); if(f0){ let z=f0; while(z.nextElementSibling&&z.nextElementSibling.classList.contains('fsv')) z=z.nextElementSibling; refs.push(z); }
     let last=null; el.querySelectorAll('h3').forEach(h=>{ const m=txt(h).match(/^(별도|연결) 기준/); if(!m) return; const fs=m[1]==='별도'?'OFS':'CFS'; let b=h.nextElementSibling; if(!b||!b.querySelector('table')) return; b.querySelectorAll('table').forEach(t=>table(t,C,fs,hit)); last=b; });   // 요약·상세자료 재무표
     if(last) refs.push(last);
