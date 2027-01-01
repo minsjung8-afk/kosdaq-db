@@ -1701,7 +1701,7 @@ def build():
     (SITE / "data" / "c").mkdir(parents=True)
     shutil.copy(TEMPLATE, SITE / "index.html")
     shutil.copytree(TEMPLATE.parent / "lib", SITE / "lib")          # 차트 라이브러리(Lightweight Charts, Apache-2.0)
-    for fn in ("intro.mp4", "intro.jpg", "brief.js", "detail.js"):                                  # 첫 화면 소개 영상(2026-11-18)
+    for fn in ("intro.mp4", "intro.jpg", "brief.js", "detail.js", "chk.js"):                                  # 첫 화면 소개 영상(2026-11-18)
         if (TEMPLATE.parent / fn).exists():
             shutil.copy(TEMPLATE.parent / fn, SITE / fn)
     if (TEMPLATE.parent / "detail").is_dir():                              # 회사별 상세자료(2026-12-30): 저장소에 있는 파일을 그대로 복사 → 매일 배포에도 남음
@@ -1717,7 +1717,7 @@ def build():
         shutil.copy(src, fdir / src.name.replace("fn_api_", ""))
     (SITE / "_headers").write_text("/*\n  Cache-Control: no-cache\n", encoding="utf-8")   # 매 요청 ETag 재검증 → 배포 즉시 반영
 
-    import text_fix as _tf
+    import text_fix as _tf, valchk
     _safe(lambda: _tf.apply_db(con))           # AI 글 원본(DB) 고침 — 회사 화면·요약자료·검색이 같은 글을 읽음
     global IND_STATS
     IND_STATS = _industry_stats(con)
@@ -1760,6 +1760,7 @@ def build():
         except Exception as e:  # noqa
             print(f"[site] 단위 검증 실패 {c.get('corp_name')}: {e}")
         _safe(lambda: (_tf.post(d), _tf.scan(d)))
+        _safe(lambda: valchk.attach(con, d))   # 자동 검산·원문 대조 표시(값은 바꾸지 않음)
         _rows = d["kpi"].get("CFS") or d["kpi"].get("OFS") or [{}]
         k = next((r for r in reversed(_rows) if r.get("kind") == "annual"), _rows[-1])   # 검색 인덱스는 최근 연간 기준
         ps = d["price_summary"] or {}

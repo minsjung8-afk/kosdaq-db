@@ -7,7 +7,9 @@
   fit();window.addEventListener('resize',fit);
   /* HTML 저장: save.js(요약자료 창과 같이 씀) */
   var sv=$('sav');if(sv){var sc=document.createElement('script');sc.src='save.js';document.head.appendChild(sc);sv.onclick=function(){if(window.saveDoc)saveDoc(sv,{name:M.name,kind:'상세자료',code:M.code,drop:'nav'})}}
-  fetch('../data/c/'+M.code+'.json').then(function(r){return r.json()}).then(function(D){var L=[],c=D.rating_cur||{},st=D.rating_status,n=D.notes_raw||{},S=D.stale||{};
+  fetch('../data/c/'+M.code+'.json').then(function(r){return r.json()}).then(function(D){
+    if(D.chk){var k=document.createElement('script');k.src='../chk.js';k.onload=function(){VCHK.run(document,D);fit()};document.head.appendChild(k)}   /* 자동 검산·원문 대조 표시 */
+    var L=[],c=D.rating_cur||{},st=D.rating_status,n=D.notes_raw||{},S=D.stale||{};
     if(st&&st.label)L.push('신용등급: '+st.label+(st.date?' ('+d(st.date)+')':''));
     else if(c.grade&&(c.grade!==M.grade||(c.outlook||'')!==M.outlook))L.push('신용등급: 작성 때 '+M.grade+' '+M.outlook+', 지금 '+c.grade+' '+(c.outlook||'')+' ('+(c.agency||'')+' '+d(c.disc_dt)+')');
     var nw=(S.rcept_no&&S.rcept_no>M.rcept)?S:(n.rcept_no&&n.rcept_no>M.rcept)?n:null;if(nw)L.push('최신 보고서: '+(nw.report_nm||'새 보고서')+'가 나왔음. 이 자료는 '+M.report+' 기준임');

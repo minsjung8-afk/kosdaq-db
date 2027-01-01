@@ -9,6 +9,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="심사DB"><meta name="apple-mobile-web-app-status-bar-style" content="black">
 <link rel="apple-touch-icon" href="apple-touch-icon.png"><link rel="icon" href="icon-192.png">
+<script src="chk.js"></script>
 <script src="lib/lightweight-charts.standalone.production.js"></script>
 <script src="detail.js"></script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
@@ -1204,6 +1205,7 @@ async function open(code){
    document.querySelectorAll('[data-mfs]').forEach(b=>b.onclick=()=>{const seg=b.closest('.mseg'); let w=seg.nextElementSibling; while(w&&!w.classList.contains('fin2col')) w=w.nextElementSibling; if(!w) return; w.dataset.m=b.dataset.mfs; seg.querySelectorAll('[data-mfs]').forEach(x=>x.setAttribute('aria-pressed',x===b?'true':'false')); fitTables();});
    window.__qend=()=>document.querySelectorAll('.qsv,.sim').forEach(e=>{e.scrollLeft=e.scrollWidth;}); setTimeout(window.__qend,50);
    const fm=document.querySelector('.fmore'); if(fm) fm.onclick=()=>{document.querySelector('.fcards.mclip')?.classList.remove('mclip'); fm.remove();};}
+  if(window.VCHK) VCHK.run($('#main'),d);   // 자동 검산·원문 대조 표시(chk.js)
   fitTables();
   // 섹션 접기/펼치기 — 기본 펼침: 1, 3, 3-1, 4 (나머지는 접힘), 상태는 브라우저에 기억
   {let st={}; try{st=JSON.parse(localStorage.getItem('fold')||'{}')}catch(e){}
@@ -1363,7 +1365,8 @@ addEventListener('scroll',()=>{const p=document.getElementById('estpop');if(p)p.
   async function doBrief(){ const d=window.CURD; if(!d) return;
     try{ if(!window.buildBrief) await new Promise((ok,no)=>{ const sc=document.createElement('script'); sc.src='brief.js'; sc.onload=ok; sc.onerror=()=>no(new Error('양식 파일을 불러오지 못함')); document.head.appendChild(sc); });
       const t=new Date(), p=n=>String(n).padStart(2,'0'), html=window.buildBrief(d,{bar:location.origin+location.pathname.replace(/[^/]*$/,''),code:(document.querySelector('#main [data-w]')||{dataset:{}}).dataset.w,date:`${t.getFullYear()}-${p(t.getMonth()+1)}-${p(t.getDate())}`});
-      const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'})); a.target='_blank'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),60000); }
+      const htm=window.VCHK?VCHK.html(html,d):html;
+      const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([htm],{type:'text/html;charset=utf-8'})); a.target='_blank'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),60000); }
     catch(e){ alert('요약자료를 만들지 못했습니다: '+(e&&e.message||e)); } }
   function doPrint(){ const back=unfoldAll(); const done=()=>{ back(); removeEventListener('afterprint',done); }; addEventListener('afterprint',done); setTimeout(()=>window.print(),150); }
   // 2026-11-19 사용자 'Word·PDF는 보이는 화면 그대로(포맷 유지)': 화면 블록(제목·카드·각 섹션)을 html2canvas로 그려 그대로 PDF(jsPDF, A4 가로)·Word(docx, A4 가로)에 넣는다. 긴 블록은 페이지 높이로 잘라 이어 붙임
