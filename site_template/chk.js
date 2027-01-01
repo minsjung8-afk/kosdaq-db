@@ -40,7 +40,8 @@
     if(last) refs.push(last);
     el.querySelectorAll('table').forEach(t=>{ const f=t.rows[0]&&t.rows[0].cells[0]&&txt(t.rows[0].cells[0]).match(/^(별도|연결)(?=$| ?\()/); if(f) table(t,C,f[1]==='별도'?'OFS':'CFS',hit); });                    // 차입금 추이 표
     el.querySelectorAll('.key>div').forEach(k=>{ const s=k.querySelector('span'), m=s&&s.textContent.match(/^총차입금 \((20\d\d(?:\.\d\d)?)\)/); if(!m) return; const base=C.OFS||((d.kpi||{}).OFS||[]).length?'OFS':'CFS', b=k.querySelector('b'), sm=k.querySelector('small');   // 맨 위 숫자 칸
-      const one=(fs,e)=>{ const c=e&&C[fs]&&C[fs][m[1]]&&C[fs][m[1]].borrowings; if(c&&Math.abs(num(e.textContent)-Math.abs(c.x||0))<=Math.max(1,Math.abs(c.x||0)*.002)) e.appendChild(mk(doc,c)); }; one(base,b); if(base==='OFS') one('CFS',sm); });
+      const one=(fs,e)=>{ const c=e&&C[fs]&&C[fs][m[1]]&&C[fs][m[1]].borrowings; if(c&&Math.abs(num(e.textContent)-Math.abs(c.x||0))<=Math.max(1,Math.abs(c.x||0)*.002)) e.appendChild(mk(doc,c)); }; one(base,b); if(base==='OFS') one('CFS',sm);
+      const e=[...k.parentNode.children].find(x=>/^순차입금\/EBITDA/.test((x.querySelector('span')||{}).textContent||'')); if(e) for(const g of ['b','small']) if((k.querySelector(g)||k).querySelector(':scope>.ck.w')&&e.querySelector(g)) e.querySelector(g).appendChild(k.querySelector(g+'>.ck.w').cloneNode(true)); });   // 배수도 같은 차입금으로 계산한 값
     refs.forEach(add); return hit; }
   root.VCHK={run,note,CSS,html(s,d){ if(!d||!d.chk||typeof DOMParser==='undefined') return s; const D=new DOMParser().parseFromString(s,'text/html'); run(D,d); return '<!doctype html>'+D.documentElement.outerHTML; }};
 })(typeof window!=='undefined'?window:globalThis);
