@@ -1,17 +1,19 @@
-"""자동 검산 시험(2027-01-01): 백업 DB 사본에서 전체 회사를 검산해 걸린 칸과 대조 칸을 세고, 견본 회사의 화면 자료를 찍는다. DART·유료 호출·R2 저장·배포 없음"""
+"""반영 전 점검(2027-01-01): 백업 DB로 사이트를 통째로 만들어 보고, 표시를 붙이기 전후로 회사 자료의 다른 값이 한 글자도 달라지지 않는지 전 회사에서 대조한다. R2 저장·배포·DART 호출 없음"""
 import base64, json, lzma, sys, time
 from pathlib import Path
 R = Path(__file__).resolve().parent.parent; sys.path[:0] = [str(R), str(R / "collect")]
-import build_site as B, text_fix as T, fin_notes, fin_ai, unit_check, valchk
-from common import connect
-SAMPLE = "097950 139480 015760 267250 079940 043610 006260 069460 004020 051900".split(); con = connect(); t0 = time.time()
-try:
-    from collect import da_guard
-    da_guard.apply_hold(con)
-except Exception as e:  # noqa
-    print("보류 적용 실패", e)
-B._safe(lambda: T.apply_db(con)); B.IND_STATS = B._industry_stats(con); B.UNIT_FIX = []; T.SUS.clear()
-FXC = {r[0]: r[1] for r in con.execute("SELECT corp_code, currency FROM fin_currency WHERE currency IS NOT NULL AND currency != 'KRW'")}; B.FXC = FXC; C = [dict(c) for c in B.q(con, "SELECT * FROM company")]
+import build_site as B, valchk
+real, st, H, err, t = valchk.attach, {"n": 0, "same": 0, "diff": 0}, [], [], [0.0]
+
+
+def wrap(con, d):
+    a = json.dumps(d, ensure_ascii=False); n0 = con.total_changes; t0 = time.time()
+    try:
+        real(con, d)
+    except Exception as e:  # noqa
+        err.append([d["company"]["corp_name"], repr(e)[:200]]); d.pop("chk", None)
+    t[0] += time.time() - t0; b = json.dumps({k: v for k, v in d.items() if k != "chk"}, ensure_ascii=False); st["n"] += 1; st["same" if a == b and con.total_changes == n0 else "diff"] += 1
+    c = d["company"]; H.append([c["stock_code"], c["corp_name"], c["market"], c["induty_code"], d.get("chk"), {f: [[r["label"], r["reprt_code"], r["borrowings"], r["int_exp"], r["total_assets"], r["total_liab"]] for r in L] for f, L in d["kpi"].items()}])
 
 
 def out(tag, o):
@@ -20,30 +22,10 @@ def out(tag, o):
         print(f"@@{tag}:{i:04d}:{b[i*n:i*n+n]}", flush=True)
 
 
-for c in C:
-    if c["stock_code"] in SAMPLE:
-        cur = FXC.get(c["corp_code"]); B._CUR = cur; fin_notes.CUR = cur; d = B.company_detail(con, c); B._safe(lambda: T.pre(d))
-        try:
-            fin_notes.fix_ltm(d["kpi"]); d["fin_notes"] = fin_notes.build(d, c); d["fin_ai"] = None if cur else fin_ai.view(con, c["corp_code"], d["fin_notes"], d["kpi"].get("CFS") or d["kpi"].get("OFS") or [])
-        except Exception as e:  # noqa
-            d["fin_notes"] = []; print("특이사항 실패", c["corp_name"], e)
-        try: unit_check.apply(d)
-        except Exception as e:  # noqa
-            print("단위 검증 실패", e)
-        B._safe(lambda: T.post(d)); d["rating_cur"], d["rating_status"], d["rating_aux"] = B.rating_view([r for r in d["ratings"] or [] if not r.get("guar")]); valchk.attach(con, d)
-        d["prices"] = (d.get("prices") or [])[-1300:]; print(c["corp_name"], json.dumps(d.get("chk"), ensure_ascii=False)[:1500], flush=True); out("D" + c["stock_code"], d)
-print("견본", round(time.time() - t0), "초", flush=True); H, t0, bad = [], time.time(), 0
-for i, c in enumerate(C):
-    if FXC.get(c["corp_code"]):
-        continue
-    try:
-        d = {"company": c, "kpi": B.kpi_periods(con, c)}
-        if not d["kpi"]:
-            continue
-        d["borrow_bd"] = B._borrow_bd(con, c["corp_code"]); B._safe(lambda: T._bor_bd(d)); valchk.attach(con, d)
-        H.append([c["stock_code"], c["corp_name"], c["market"], c["induty_code"], d.get("chk"), {f: [[r["label"], r["reprt_code"], r["borrowings"], r["int_exp"], r["total_assets"], r["total_liab"]] for r in L] for f, L in d["kpi"].items()}])
-    except Exception as e:  # noqa
-        bad += 1; print("실패", c["corp_name"], repr(e)[:200]) if bad < 20 else None
-    if time.time() - t0 > 2400:
-        print("시간 초과", i); break
-print("전체", len(H), "실패", bad, round(time.time() - t0), "초", flush=True); out("ALL", H)
+valchk.attach = wrap; t0 = time.time(); B.build(); S = R / "site"
+print("점검", st, "실패", len(err), err[:10], "검산", round(t[0]), "초, 전체", round(time.time() - t0), "초")
+print("파일", (S / "chk.js").exists(), 'chk.js"' in (S / "index.html").read_text(encoding="utf-8"), "chk.js" in (S / "detail" / "page.js").read_text(encoding="utf-8"), len(list((S / "data" / "c").glob("*.json"))))
+J = lambda c: json.loads((S / "data" / "c" / f"{c}.json").read_text(encoding="utf-8"))
+for c in "139480 015760 267250 079940 097950".split():
+    print(c, json.dumps(J(c).get("chk"), ensure_ascii=False)[:600])
+miss = [f.stem for f in (S / "data" / "c").glob("*.json") if '"chk": ' not in f.read_text(encoding="utf-8")[-6000000:]]; print("표시 자료 없는 회사", len(miss), miss[:20]); out("ALL", H)
