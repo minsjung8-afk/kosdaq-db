@@ -1,0 +1,14 @@
+name: chk-live
+# 배포 뒤 공개 사이트를 읽어 확인만 함. 시험 브랜치에 올릴 때만 실행
+on:
+  push:
+    branches: [claude/project-thread-98h1wb]
+    paths: ["tools/live_check.py", ".github/workflows/chk-live.yml"]
+permissions: { contents: read }
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/live_check.py
