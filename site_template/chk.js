@@ -27,7 +27,7 @@
     const day=(()=>{ for(const fs of ['OFS','CFS']) for(const l in C[fs]||{}) for(const it in IT){ const c=C[fs][l][it]; if(c&&c.v) return c.v[1].replace(/-/g,'.'); } })();
     let h=''; if(W.length) h+=`<div class="w"><b>확인 필요</b>${W.map(x=>x[1]).join('')}<p>${[...new Set(W.map(x=>x[0]))].map(i=>USE[i]).join(', ')}에도 이 값이 쓰임.</p></div>`;
     if(V.length) h+=`<div class="v"><b>✓ 원문 대조</b> ${day}에 공시 원문에서 따로 두 번 이상 계산한 값과 같음${V.join('')}</div>`;
-    const base=C._==='fin'?'금융회사는 차입금·이자율 검산을 하지 않음. ':C._==='fx'?'외화 공시 회사는 검산하지 않음. ':W.length?'「확인 필요」는 검산 기준에 걸렸다는 뜻이며 틀린 값으로 확정된 것은 아님. ':off?'':'총차입금과 이자비용이 자동 검산 기준에 걸리지 않음. ';
+    const base=C._==='fin'?'금융업과 지주회사로 분류된 회사는 차입금·이자율 검산을 하지 않음. ':C._==='fx'?'외화 공시 회사는 검산하지 않음. ':W.length?'「확인 필요」는 검산 기준에 걸렸다는 뜻이며 틀린 값으로 확정된 것은 아님. ':off?'':'총차입금과 이자비용이 자동 검산 기준에 걸리지 않음. ';
     return h+`<div class="g">${base}${V.length?'「대조」는 두 계산이 같다는 뜻이며 계정 분류의 판단까지 확인한 것은 아님. ':''}표시 없는 값은 공시에서 자동 수집한 값으로 원문과 대조하지 않음.${off?' 심사DB 회사 화면의 값이나 기간과 다른 칸은 이 화면에 표시하지 않음.':''}</div>`; }
   function run(el,d){
     const C=d&&d.chk; if(!C) return 0; const doc=el.nodeType===9?el:el.ownerDocument, hit={};
